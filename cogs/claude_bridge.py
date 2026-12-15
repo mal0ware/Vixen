@@ -205,6 +205,10 @@ def normalise_plan(data) -> dict:
     }
 
 
+def _text(interaction: discord.Interaction) -> str:
+    return interaction.message.content if interaction.message else ""
+
+
 class ApproveView(discord.ui.View):
     def __init__(self, cog: ClaudeBridge, pending: Pending):
         super().__init__(timeout=3600)
@@ -225,7 +229,7 @@ class ApproveView(discord.ui.View):
             return
         self.pending.done = True
         await interaction.response.edit_message(
-            content=interaction.message.content + "\n\nApplying...", view=None
+            content=_text(interaction) + "\n\nApplying...", view=None
         )
         results = await self.cog.apply(self.pending)
         text = "\n".join(results)[:1900]
@@ -235,7 +239,7 @@ class ApproveView(discord.ui.View):
     async def cancel(self, interaction: discord.Interaction, _: discord.ui.Button):
         self.pending.done = True
         await interaction.response.edit_message(
-            content=interaction.message.content + "\n\nCancelled.", view=None
+            content=_text(interaction) + "\n\nCancelled.", view=None
         )
 
 
@@ -257,16 +261,20 @@ class ClaudeBridge(commands.Cog):
     def addressed(self, m: discord.Message) -> bool:
         if m.guild is None:
             return True
-        if self.bot.user in m.mentions:
+        me = self.bot.user
+        if me is None:
+            return False
+        if me in m.mentions:
             return True
         ref = m.reference.resolved if m.reference else None
-        return isinstance(ref, discord.Message) and ref.author.id == self.bot.user.id
+        return isinstance(ref, discord.Message) and ref.author.id == me.id
 
     @commands.Cog.listener()
     async def on_message(self, m: discord.Message):
         if m.author.bot or not self.addressed(m):
             return
-        text = re.sub(rf"<@!?{self.bot.user.id}>", "", m.content).strip()
+        bot_id = self.bot.user.id if self.bot.user else 0
+        text = re.sub(rf"<@!?{bot_id}>", "", m.content).strip()
         if m.author.id != self.owner_id or not self.owner_id:
             await self.chat_only(m)
             return
@@ -313,6 +321,11 @@ class ClaudeBridge(commands.Cog):
             snapshot = snapshot[:SNAPSHOT_MAX] + "\n(snapshot cut)"
         managed = ", ".join(g.name for g in self.bot.guilds if g.id in self.managed) or "none"
         system = SYSTEM.format(ops=", ".join(ACTIONS), managed=managed, snapshot=snapshot)
+        data = await self.run_claude(system, text, session_key=m.channel.id)
+        return normalise_plan(data)
+
+    async def run_claude(self, system: str, text: str, session_key: int | None) -> dict:
+        """One headless Claude call. `session_key` resumes the conversation for that key."""
         env = {k: v for k, v in os.environ.items() if k in ENV_KEEP}
         # The system prompt goes in a file and the message on stdin, so neither can be
         # read as a command-line flag and the Windows command-line limit doesn't apply.
@@ -339,7 +352,7 @@ class ClaudeBridge(commands.Cog):
         ]
         try:
             async with self.lock:
-                sid = self.sessions.get(m.channel.id)
+                sid = self.sessions.get(session_key) if session_key is not None else None
                 if sid:
                     cmd += ["--resume", sid]
                 proc = await asyncio.create_subprocess_exec(
@@ -362,11 +375,11 @@ class ClaudeBridge(commands.Cog):
                         err.decode(errors="replace")[-400:] or f"exit {proc.returncode}"
                     )
                 data = json.loads(out.decode(errors="replace"))
-                if isinstance(data, dict) and data.get("session_id"):
-                    self.sessions[m.channel.id] = str(data["session_id"])
+                if session_key is not None and isinstance(data, dict) and data.get("session_id"):
+                    self.sessions[session_key] = str(data["session_id"])
         finally:
             os.unlink(sys_file)
-        return normalise_plan(data)
+        return data if isinstance(data, dict) else {"result": str(data)}
 
     async def deliver(self, m: discord.Message, plan: dict):
         none = discord.AllowedMentions.none()
@@ -384,7 +397,7 @@ class ClaudeBridge(commands.Cog):
             problem = "Refused: the plan has emoji in it."
         elif len(actions) > PLAN_MAX_STEPS:
             problem = f"Refused: {len(actions)} steps is more than {PLAN_MAX_STEPS} in one plan."
-        if problem:
+        if problem or guild is None:
             await m.reply(
                 f"{reply[:1500]}\n\n{problem}", mention_author=False, allowed_mentions=none
             )

@@ -14,6 +14,7 @@ hosting plan in docs/ covers keeping it online.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any, cast
 
 import discord
 from discord import app_commands
@@ -63,7 +64,8 @@ class RolesCog(commands.Cog):
     async def on_interaction(self, interaction: discord.Interaction):
         if interaction.type is not discord.InteractionType.component:
             return
-        custom_id = (interaction.data or {}).get("custom_id", "")
+        data = cast(dict[str, Any], interaction.data or {})
+        custom_id = str(data.get("custom_id", ""))
         chosen = cr.parse_custom_id(custom_id)
         if chosen is None or interaction.guild is None:
             return

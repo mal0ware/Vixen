@@ -33,6 +33,11 @@ def _now(now: datetime | None) -> datetime:
     return now or datetime.now(UTC)
 
 
+def as_utc(dt: datetime) -> datetime:
+    """SQLite drops the time zone; treat naive values from the database as UTC."""
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+
+
 def _aware(dt: datetime | None) -> datetime | None:
     """SQLite drops the time zone; treat naive values from the database as UTC."""
     if dt is not None and dt.tzinfo is None:
@@ -298,7 +303,7 @@ async def due_posts(
     out = []
     for post in rows:
         repeat = timedelta(minutes=post.repeat_minutes) if post.repeat_minutes else None
-        d = decide(_aware(post.due_at), now, repeat)
+        d = decide(as_utc(post.due_at), now, repeat)
         post.skipped_runs = (post.skipped_runs or 0) + d.skipped_runs
         if d.next_due is None:
             post.enabled = False

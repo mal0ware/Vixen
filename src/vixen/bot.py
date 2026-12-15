@@ -139,13 +139,25 @@ class VixenBot(commands.Bot):
         settings = get_settings()
         if settings.env == "dev":
             guild_obj = discord.Object(id=settings.guild_id)
+            # Commands installable on a user's account (the "Ask Vixen about
+            # this" right-click menu) only work when registered globally, so
+            # they stay global even in dev.
+            user_installed = [
+                c
+                for c in self.tree.get_commands()
+                if c.allowed_installs is not None and c.allowed_installs.user
+            ]
             # 1. Mirror the in-memory global tree into the dev guild.
             self.tree.copy_global_to(guild=guild_obj)
+            for c in user_installed:
+                self.tree.remove_command(c.name, type=c.type, guild=guild_obj)
             # 2. Clear the in-memory global tree so the next sync()
-            #    pushes "no global commands" to Discord.
+            #    pushes only the user-installed commands to Discord.
             self.tree.clear_commands(guild=None)
-            # 3. Sync (now-empty) global tree -> Discord wipes any leftover
-            #    global registrations from previous runs.
+            for c in user_installed:
+                self.tree.add_command(c)
+            # 3. Sync the global tree -> Discord wipes any leftover global
+            #    registrations from previous runs, keeping the user-installed ones.
             await self.tree.sync()
             # 4. Sync the dev guild so the user sees the actual commands.
             synced = await self.tree.sync(guild=guild_obj)

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import Any
 
 CUSTOM_ID_PREFIX = "vixen:color:"
 CLEAR_ID = CUSTOM_ID_PREFIX + "clear"
@@ -93,14 +94,14 @@ def plan_change(
     return {chosen}, current - {chosen}
 
 
-def button_rows(roles: list[tuple[int, str]]) -> list[list[dict]]:
+def button_rows(roles: list[tuple[int, str]]) -> list[dict[str, Any]]:
     """Raw API component rows for the picker: colour buttons, then a Clear button.
 
     `roles` is [(role_id, label)], in display order.
     """
     if len(roles) + 1 > MAX_BUTTONS:
         raise ValueError(f"at most {MAX_BUTTONS - 1} colours fit on one message")
-    buttons = [
+    buttons: list[dict[str, Any]] = [
         {"type": 2, "style": 2, "label": label, "custom_id": custom_id_for(rid)}
         for rid, label in roles
     ]

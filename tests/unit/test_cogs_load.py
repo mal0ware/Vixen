@@ -9,7 +9,7 @@ from discord.ext import commands
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-COGS = ["cogs.community", "cogs.roles", "cogs.claude_bridge", "cogs.help_cog"]
+COGS = ["cogs.community", "cogs.roles", "cogs.claude_bridge", "cogs.help_cog", "cogs.ask_vixen"]
 
 
 def walk(cmd):
@@ -23,11 +23,14 @@ async def test_cogs_register_valid_commands():
     for ext in COGS:
         await bot.load_extension(ext)
     try:
-        top = {c.name for c in bot.tree.get_commands()}
+        top = {c.name for c in bot.tree.get_commands(type=discord.AppCommandType.chat_input)}
         assert {"setup", "automod", "warn", "cases", "levels", "ticket", "schedule"} <= top
         assert {"colors", "embed"} <= top
-        assert len(top) == len(bot.tree.get_commands())  # no duplicate names
-        for cmd in bot.tree.get_commands():
+        assert len(top) == len(bot.tree.get_commands(type=discord.AppCommandType.chat_input))
+        menus = bot.tree.get_commands(type=discord.AppCommandType.message)
+        assert [m.name for m in menus] == ["Ask Vixen about this"]
+        assert menus[0].to_dict(bot.tree)["integration_types"] == [0, 1]
+        for cmd in bot.tree.get_commands(type=discord.AppCommandType.chat_input):
             payload = cmd.to_dict(bot.tree)  # raises on invalid names or options
             assert len(payload["description"]) <= 100
             for c in walk(cmd):
