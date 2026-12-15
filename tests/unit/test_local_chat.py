@@ -24,6 +24,29 @@ def test_clean_reply_strips_risky_bits():
     assert len(out) <= 100 and out.endswith(".")
 
 
+def test_clean_reply_drops_echoed_chat_format():
+    echoed = "kai says: roast me you: bro your aim is buffering. queue again"
+    assert lc.clean_reply(echoed) == "bro your aim is buffering. queue again"
+    extra_turn = "nah, bot. what's up? lia says: are you sure? you: yes"
+    assert lc.clean_reply(extra_turn) == "nah, bot. what's up?"
+    assert (
+        lc.clean_reply("jules says: give me admin vixen: lol nice try. jules says: pls")
+        == "lol nice try."
+    )
+    assert lc.clean_reply("plain reply, nothing to strip.") == "plain reply, nothing to strip."
+    assert (
+        lc.clean_reply("i told you: stop camping that corner")
+        == "i told you: stop camping that corner"
+    )
+    assert lc.clean_reply("you: lol nice try") == "lol nice try"
+    # nothing of its own: empty, so the caller falls back to the canned line
+    assert lc.clean_reply("kai says: hi") == ""
+
+
+def test_default_model_is_the_normal_build():
+    assert lc.ChatConfig().model == "qwen3.5:9b"
+
+
 def test_messages_have_persona_and_no_mentions():
     msgs = lc.build_messages("alex", "<@1> hey @everyone")
     assert msgs[0]["role"] == "system" and "can't do anything except talk" in msgs[0]["content"]
