@@ -1,0 +1,5 @@
+[
+  {"ID": "1000000000000000004", "Timestamp": "2024-04-02 08:30:00.000000+02:00", "Contents": "good morning server", "Attachments": ""},
+  {"ID": "not-a-number", "Timestamp": "2024-04-02 08:31:00", "Contents": "this row is malformed", "Attachments": ""},
+  {"ID": "1000000000000000005", "Timestamp": "2024-04-02 09:00:00", "Contents": "the meeting moved to friday", "Attachments": ""}
+]

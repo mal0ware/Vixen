@@ -42,9 +42,7 @@ class Reminder(Base, TimestampMixin):
 
     # Absolute UTC timestamp when the reminder fires. Stored with timezone
     # so we don't get bit by daylight saving across server moves.
-    due_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False
-    )
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
     # False until the cog's poll task fires the DM. Always set to True
     # after attempting to fire — even on DM-failed paths, so we don't spam

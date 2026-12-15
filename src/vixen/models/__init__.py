@@ -3,6 +3,7 @@ so Alembic can autogenerate migrations against the full schema.
 """
 
 from .base import Base, TimestampMixin
+from .community import GuildConfig, LevelReward, MemberXP, ModCase, ScheduledPost, Ticket
 from .guild import Guild
 from .inventory import InventoryItem
 from .lottery import LotteryEntry
@@ -14,10 +15,16 @@ from .user import User
 __all__ = [
     "Base",
     "Guild",
+    "GuildConfig",
     "InventoryItem",
+    "LevelReward",
     "LotteryEntry",
+    "MemberXP",
+    "ModCase",
     "Reminder",
+    "ScheduledPost",
     "SnipeScore",
+    "Ticket",
     "TimestampMixin",
     "Transaction",
     "User",

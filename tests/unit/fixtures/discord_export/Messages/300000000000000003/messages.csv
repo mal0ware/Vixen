@@ -1,0 +1,4 @@
+ID,Timestamp,Contents,Attachments
+1000000000000000006,2020-05-01 10:00:00.123000+00:00,"old csv line, with a comma",
+1000000000000000007,2020-05-01 10:02:00+00:00,"two
+lines ünïcödé",https://cdn.discordapp.com/attachments/1/4/doc.pdf
