@@ -41,6 +41,15 @@ class Settings(BaseSettings):
         description="Redis URL (db 0 by default)",
     )
 
+    # --- Claude bridge (cogs/claude_bridge.py) ---
+    # Only this user ID can reach Claude through Vixen. 0 means nobody.
+    owner_user_id: int = Field(0, description="Discord user ID of the bot's owner")
+    claude_managed_guilds: str = Field(
+        "", description="Comma-separated server IDs plans may change"
+    )
+    claude_bridge: str = Field("on", description="on | off")
+    claude_workdir: str = Field("", description="Folder the headless Claude call runs in")
+
     # --- Runtime ---
     env: str = Field("dev", description="dev | prod")
     log_level: str = Field("INFO")

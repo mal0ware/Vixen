@@ -70,13 +70,19 @@ class RolesCog(commands.Cog):
         member = interaction.user
         if not isinstance(member, discord.Member):
             return
-        colour_roles = [r for r in interaction.guild.roles if cr.is_colour_role(r.name)]
+        # Only cosmetic roles count: a "Color: ..." role that grants permissions is ignored.
+        colour_roles = [
+            r
+            for r in interaction.guild.roles
+            if cr.is_colour_role(r.name) and r.permissions.value == 0
+        ]
+        await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             add, remove = cr.plan_change(
                 [r.id for r in member.roles], [r.id for r in colour_roles], chosen
             )
         except ValueError:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "That colour no longer exists. Ask a moderator to refresh the picker.",
                 ephemeral=True,
             )
@@ -88,16 +94,22 @@ class RolesCog(commands.Cog):
             if add:
                 await member.add_roles(*(by_id[i] for i in add), reason="Colour picker")
         except discord.Forbidden:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "I can't change that role. My role has to be above the colour roles.",
                 ephemeral=True,
+            )
+            return
+        except discord.HTTPException:
+            log.exception("colour_role_change_failed")
+            await interaction.followup.send(
+                "Discord refused the change. Try again.", ephemeral=True
             )
             return
         if add:
             msg = f"Your name colour is now {by_id[next(iter(add))].name[len(cr.ROLE_PREFIX) :]}."
         else:
             msg = "Your name colour is cleared."
-        await interaction.response.send_message(msg, ephemeral=True)
+        await interaction.followup.send(msg, ephemeral=True)
 
     # -------------------------------------------------------------- commands
 
@@ -127,7 +139,7 @@ class RolesCog(commands.Cog):
         self, interaction: discord.Interaction, name: str, channel: discord.TextChannel
     ):
         path = EMBED_DIR / f"{name}.json"
-        if not path.is_file():
+        if name not in design_names(EMBED_DIR):  # also blocks paths outside data/embeds
             await interaction.response.send_message(f"No design named {name!r}.", ephemeral=True)
             return
         try:
@@ -145,6 +157,17 @@ class RolesCog(commands.Cog):
             for n in design_names(EMBED_DIR)
             if current.lower() in n.lower()
         ][:25]
+
+    async def cog_app_command_error(self, interaction: discord.Interaction, error):
+        if isinstance(error, app_commands.MissingPermissions):
+            text = "You need " + ", ".join(error.missing_permissions) + " for that."
+        else:
+            log.exception("roles_command_failed", error=repr(error))
+            text = f"That failed: {type(error).__name__}."
+        if interaction.response.is_done():
+            await interaction.followup.send(text, ephemeral=True)
+        else:
+            await interaction.response.send_message(text, ephemeral=True)
 
 
 async def setup(bot: commands.Bot):

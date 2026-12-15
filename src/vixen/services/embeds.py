@@ -99,6 +99,8 @@ def parse_design(data: dict[str, Any]) -> EmbedDesign:
     if not isinstance(data, dict):
         raise EmbedDesignError("a design must be a JSON object")
     fields_raw = data.get("fields") or []
+    if not isinstance(fields_raw, list) or not all(isinstance(f, dict) for f in fields_raw):
+        raise EmbedDesignError("fields must be a list of objects")
     if len(fields_raw) > LIMITS["fields"]:
         raise EmbedDesignError(f"too many fields: {len(fields_raw)} > {LIMITS['fields']}")
     fields = []
@@ -145,8 +147,12 @@ def parse_design(data: dict[str, Any]) -> EmbedDesign:
 
 
 def load_design(path: str | Path) -> EmbedDesign:
-    with open(path, encoding="utf-8") as f:
-        return parse_design(json.load(f))
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as e:
+        raise EmbedDesignError(f"can't read {Path(path).name}: {e}") from e
+    return parse_design(data)
 
 
 def design_names(folder: str | Path) -> list[str]:
