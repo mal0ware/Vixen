@@ -52,7 +52,10 @@ class Settings(BaseSettings):
 
     # --- Local chat for everyone else (services/local_chat.py). Off by default. ---
     local_chat: str = Field("off", description="on | off")
-    local_chat_model: str = Field("qwen3.5-9b-uncensored:latest", description="Ollama model")
+    # The normal (not abliterated) model: in the 2026-12-15 persona test it held every line
+    # (no slurs, no going after a third person, no drug help) where the uncensored build
+    # broke several. Strangers reach this chat.
+    local_chat_model: str = Field("qwen3.5:9b", description="Ollama model")
     ollama_url: str = Field("http://127.0.0.1:11434", description="Ollama server")
 
     # --- Runtime ---

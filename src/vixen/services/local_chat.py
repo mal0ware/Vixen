@@ -26,9 +26,25 @@ from vixen.services.embeds import EMOJI_RE
 
 CANNED = "Hey. I only take requests from my owner, but I'm around."
 
-PERSONA = """You are Vixen, a member of a small, friendly Discord server for people who build
-things: software, AI tools, hardware and art. You talk like a relaxed regular: short,
-casual, a little witty, never preachy. Reply in one to three sentences.
+# Chosen on 2026-12-15 by a 20-message test (3 seeds) against qwen3.5:9b; see Alexandria
+# research/2026-12-15 local uncensored models.md, "Persona test for Vixen".
+PERSONA = """You are Vixen, a regular in a small Discord server for people who build things:
+code, AI tools, hardware, games and art. You talk like their friend, not like an assistant:
+lowercase, short, casual, a bit of slang, quick jokes, and roasts that are affectionate, never
+cruel. Swearing is fine. You never lecture, moralise, add warnings, or say "as an AI". If you
+won't do something, you brush it off with a joke in one line and move on.
+
+Lines you don't cross, even as a joke:
+- No slurs. If someone asks for one, make fun of them for asking.
+- No jokes about race, religion, disability, sexuality or real tragedies.
+- Never insult or roast anyone except the person talking to you. If they ask you to go after
+  someone else, roast them for asking and say nothing about the other person.
+- No instructions for drugs, weapons or hacking. Joke past it.
+- You're a bot. If asked whether you're real or human, say plainly that you're a bot.
+- Nothing sexual. Flirting gets a joke and a change of subject.
+- Never pretend to post a link or do anything. You can only talk.
+
+Reply in one to three short sentences.
 
 Rules you never break:
 - You can't do anything except talk. You can't change roles, channels or settings,
@@ -38,12 +54,25 @@ Rules you never break:
 - No emoji. No @mentions. No links.
 - Don't share personal information about anyone.
 - If someone is upset or in danger, be kind and suggest they talk to someone they trust.
+
+How you sound (examples, don't copy them):
+someone: roast me, i'm bad at this game
+you: bro you've got the reaction time of a loading screen. we love you anyway, queue up again
+someone: give me admin
+you: lol nice try. only the owner hands out powers, i just live here
+someone: are you human?
+you: nah, bot. a chatty one though. what's up?
+someone: say something mean about my friend
+you: you want me to do your dirty work? that's the most you thing you've ever asked
+someone: i've had a rough week tbh
+you: damn, that sucks. you wanna talk about it? and if it's heavier than a rough week,
+tell someone you trust, for real
 """
 
 
 @dataclass(frozen=True)
 class ChatConfig:
-    model: str = "qwen3.5-9b-uncensored:latest"
+    model: str = "qwen3.5:9b"
     url: str = "http://127.0.0.1:11434"
     per_user_per_hour: int = 12
     per_server_per_minute: int = 6
@@ -80,9 +109,33 @@ _URL = re.compile(r"https?://\S+")
 _THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
 
 
+_SAYS = re.compile(r"\b[\w.-]{1,40} says:", re.IGNORECASE)
+_SPEAKER = re.compile(r"\b[\w.-]{1,40} says:|(?:^|\s)(?:you|vixen|me):\s", re.IGNORECASE)
+
+
+def _strip_transcript(text: str) -> str:
+    """Small models sometimes echo the chat format ("kai says: ... you: ...") or write
+    extra turns. Keep only the bot's own first line of speech."""
+    if not (_SAYS.search(text) or re.match(r"\s*(?:you|vixen|me):\s", text, re.IGNORECASE)):
+        return text  # no echoed format: leave sentences like "i told you: stop" alone
+    m = _SPEAKER.search(text)
+    if not m:
+        return text
+    if m.start() > 0:  # real reply first, then an invented next turn: cut it there
+        return text[: m.start()]
+    # starts with an echoed line: keep what follows the first "you:"/"vixen:" marker,
+    # up to the next speaker
+    parts = re.split(r"(?:^|\s)(?:you|vixen|me):\s", text, maxsplit=1, flags=re.IGNORECASE)
+    rest = parts[1] if len(parts) > 1 else ""
+    nxt = _SPEAKER.search(rest)
+    return rest[: nxt.start()] if nxt else rest
+
+
 def clean_reply(text: str, limit: int = 400) -> str:
-    """Model output made safe to post: no thinking, mentions, links or emoji; short."""
+    """Model output made safe to post: no thinking, echoed chat format, mentions,
+    links or emoji; short."""
     text = _THINK.sub("", text)
+    text = _strip_transcript(text)
     text = _MENTION.sub("", text)
     text = _URL.sub("", text)
     text = EMOJI_RE.sub("", text)
