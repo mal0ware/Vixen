@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import math
 import time
 from datetime import UTC, datetime, timedelta
 
@@ -702,12 +703,12 @@ class Community(commands.Cog):
         if not (mine.create_private_threads and mine.send_messages_in_threads):
             return "I need Create Private Threads and Send Messages in Threads in that channel."
         key, now = (g.id, user.id), time.monotonic()
-        wait = TICKET_COOLDOWN_S - (now - self._ticket_last.get(key, -1e9))
-        if wait > 0:
-            return f"You can open another ticket in {int(wait // 60) + 1} minute(s)."
         async with get_session() as s:
             if await cs.open_tickets_for(s, g.id, user.id):
                 return "You already have an open ticket."
+            wait = TICKET_COOLDOWN_S - (now - self._ticket_last.get(key, -1e9))
+            if wait > 0:
+                return f"You can open another ticket in {math.ceil(wait / 60)} minute(s)."
             if await cs.count_open_tickets(s, g.id) >= TICKET_MAX_OPEN:
                 return "The staff have too many open tickets right now. Try again later."
             ticket = await cs.open_ticket(s, g.id, user.id, None)
