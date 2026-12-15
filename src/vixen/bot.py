@@ -176,6 +176,9 @@ def _build_bot() -> VixenBot:
     # Required to read message content for prefix-style commands. Must also
     # be enabled in the Developer Portal under Bot -> Privileged Intents.
     intents.message_content = True
+    # Joins, leaves and role changes for the welcome message and the mod log
+    # (cogs/community.py). Also privileged: Server Members Intent in the portal.
+    intents.members = True
 
     bot = VixenBot(
         intents=intents,
@@ -209,14 +212,10 @@ def _register_event_handlers(bot: VixenBot) -> None:
         await bot.process_commands(message)
 
     @bot.event
-    async def on_command_error(
-        ctx: commands.Context, error: commands.CommandError
-    ) -> None:
+    async def on_command_error(ctx: commands.Context, error: commands.CommandError) -> None:
         # User-facing, "expected" errors get a friendly reply.
         if isinstance(error, commands.MissingPermissions):
-            missing = ", ".join(
-                p.replace("_", " ").title() for p in error.missing_permissions
-            )
+            missing = ", ".join(p.replace("_", " ").title() for p in error.missing_permissions)
             await ctx.send(f"You don't have permission. Required: **{missing}**")
             return
         if isinstance(error, commands.MissingRequiredArgument):
@@ -254,9 +253,7 @@ async def main() -> None:
     # empty defaults so utility commands (alembic, tests) work, but the bot
     # itself must have a real token + dev guild.
     if not settings.discord_token:
-        raise RuntimeError(
-            "DISCORD_TOKEN is empty. Set it in .env before starting the bot."
-        )
+        raise RuntimeError("DISCORD_TOKEN is empty. Set it in .env before starting the bot.")
     if settings.env == "dev" and not settings.guild_id:
         raise RuntimeError(
             "GUILD_ID is empty (or 0). Set it in .env when running with ENV=dev "

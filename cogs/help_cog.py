@@ -23,23 +23,26 @@ from discord.ext import commands
 # sort_order appears first in the overview embed. Adjust labels here to
 # rename categories without touching the cogs themselves.
 _CATEGORY_BY_COG: dict[str, tuple[str, int]] = {
-    "EconomyCog": ("💰 Economy", 10),
-    "ShopCog": ("🛒 Shop", 20),
-    "UseCog": ("🛒 Shop", 20),  # /use lives in its own cog but reads as "shop" UX
-    "LeaderboardCog": ("🏆 Leaderboard", 30),
-    "GamesCog": ("🎰 Games", 40),
-    "FishingCog": ("🎰 Games", 40),
-    "LotteryCog": ("🎰 Games", 40),
-    "RobberyCog": ("🎰 Games", 40),
-    "FinCog": ("📊 Finance", 50),
-    "WeatherCog": ("☁️ Weather", 60),
-    "RemindersCog": ("⏰ Reminders", 70),
-    "PrefixCog": ("⚙️ Admin", 80),
+    # Labels are plain text: MΛL's server has a no-emoji rule.
+    "Community": ("Community: moderation, welcome, levels, tickets, schedule", 5),
+    "RolesCog": ("Roles and embeds", 6),
+    "EconomyCog": ("Economy", 10),
+    "ShopCog": ("Shop", 20),
+    "UseCog": ("Shop", 20),  # /use lives in its own cog but reads as "shop" UX
+    "LeaderboardCog": ("Leaderboard", 30),
+    "GamesCog": ("Games", 40),
+    "FishingCog": ("Games", 40),
+    "LotteryCog": ("Games", 40),
+    "RobberyCog": ("Games", 40),
+    "FinCog": ("Finance", 50),
+    "WeatherCog": ("Weather", 60),
+    "RemindersCog": ("Reminders", 70),
+    "PrefixCog": ("Admin", 80),
     # Legacy fat cogs go to Misc until they migrate.
 }
 
 # Default category for any cog not explicitly mapped above.
-_DEFAULT_CATEGORY = ("📚 Misc", 999)
+_DEFAULT_CATEGORY = ("Misc", 999)
 
 
 def _category_for(cog_class_name: str | None) -> tuple[str, int]:
@@ -63,9 +66,7 @@ class HelpCog(commands.Cog):
         self.bot = bot
 
     @commands.hybrid_command(name="help", help="Show help or details for a command.")
-    @app_commands.describe(
-        name="Optional command name. Omit for the full overview."
-    )
+    @app_commands.describe(name="Optional command name. Omit for the full overview.")
     async def help(
         self,
         ctx: commands.Context,
@@ -118,9 +119,7 @@ class HelpCog(commands.Cog):
             await ctx.send(embed=embed, ephemeral=_is_ephemeral(ctx))
             return
 
-        await ctx.send(
-            f"No command named `{name}`.", ephemeral=_is_ephemeral(ctx)
-        )
+        await ctx.send(f"No command named `{name}`.", ephemeral=_is_ephemeral(ctx))
 
     # ---------------------------------------------------------------- #
     # Overview — every command, grouped by category
@@ -158,7 +157,7 @@ class HelpCog(commands.Cog):
             by_category.setdefault(cat, []).append(f"/{slash_cmd.name}")
 
         embed = discord.Embed(
-            title="Vixen — Commands",
+            title="Vixen commands",
             description=(
                 "Use `/help <name>` for details on any one command.\n"
                 "Slash commands also work as `!command` if your guild has "
