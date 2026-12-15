@@ -1,4 +1,4 @@
-# CI: lint (ruff, blocking), type check (mypy, advisory), full pytest suite
+# CI: lint (ruff), type check (mypy), full pytest suite; all three must pass
 # against real Postgres 16 + Redis 7 service containers.
 #
 # The test suite talks to real databases by design (see tests/conftest.py):
@@ -34,14 +34,11 @@ jobs:
       - run: ruff check .
 
   typecheck:
-    # Advisory only: 63 pre-existing mypy errors, almost all discord.py
-    # decorator typing (hybrid_command / app_commands generics). Kept
-    # visible here so the count can be burned down over time without
-    # blocking merges. Flip continue-on-error off once it reaches zero.
-    name: mypy (advisory)
+    # Required since 2026-12-15, when the error count reached zero. The
+    # discord.py decorator typing is handled by src/vixen/commands_typing.py.
+    name: mypy
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

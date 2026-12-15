@@ -10,6 +10,8 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from vixen.commands_typing import hybrid_command
+
 
 class AvatarCog(commands.Cog):
     """Show user avatars at full resolution."""
@@ -17,10 +19,8 @@ class AvatarCog(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
 
-    @commands.hybrid_command(help="Show a user's avatar at full size.")
-    @app_commands.describe(
-        user="Whose avatar to show. Defaults to you."
-    )
+    @hybrid_command(help="Show a user's avatar at full size.")
+    @app_commands.describe(user="Whose avatar to show. Defaults to you.")
     async def avatar(
         self,
         ctx: commands.Context,

@@ -25,12 +25,15 @@ and add the app to his account.
 
 from __future__ import annotations
 
+from typing import Any
+
 import discord
 from discord import app_commands
 from discord.ext import commands
 
 from vixen.config import get_settings
 from vixen.logging import get_logger
+from vixen.services.claude_plan import normalise_plan
 
 log = get_logger(__name__)
 
@@ -118,7 +121,7 @@ class AskVixen(commands.Cog):
         await interaction.response.send_modal(AskModal(self, message))
 
     async def answer(self, message: discord.Message, question: str) -> str:
-        bridge = self.bot.get_cog("ClaudeBridge")
+        bridge: Any = self.bot.get_cog("ClaudeBridge")
         if bridge is None or not getattr(bridge, "enabled", False):
             return "The Claude bridge is off."
         try:
@@ -126,8 +129,6 @@ class AskVixen(commands.Cog):
         except Exception as e:
             log.exception("ask_vixen_failed")
             return f"Claude call failed: {type(e).__name__}."
-        from cogs.claude_bridge import normalise_plan
-
         reply = normalise_plan(data)["reply"].strip()  # actions are ignored here
         return (reply or "(no answer)")[:1990]
 

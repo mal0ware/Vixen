@@ -23,6 +23,7 @@ import random
 from discord import app_commands
 from discord.ext import commands
 
+from vixen.commands_typing import hybrid_command
 from vixen.db import get_session
 from vixen.services.cooldown import try_acquire
 from vixen.services.economy import InsufficientFundsError, change_cash
@@ -38,9 +39,9 @@ _SLOTS_JACKPOT_MULTIPLIER = 25  # All-three-match payout (gross). 25x makes it ~
 # Dice payout table for a 2d6 sum. The remaining 28/36 outcomes lose the
 # wager — this is where the house edge lives (~28%).
 _DICE_PAYOUT_BY_SUM: dict[int, int] = {
-    2: 10,    # snake eyes — 1/36
-    12: 10,   # boxcars    — 1/36
-    7: 1,     # lucky 7 — break even (1x payout = wager returned)
+    2: 10,  # snake eyes — 1/36
+    12: 10,  # boxcars    — 1/36
+    7: 1,  # lucky 7 — break even (1x payout = wager returned)
 }
 
 
@@ -54,7 +55,7 @@ class GamesCog(commands.Cog):
     # /dice
     # ---------------------------------------------------------------- #
 
-    @commands.hybrid_command(
+    @hybrid_command(
         # Discord caps slash-command descriptions at 100 characters; keep
         # this string short enough to pass that validation.
         help="Roll 2d6. Snake eyes/boxcars pay 10x, 7 returns your wager, else loses."
@@ -67,9 +68,7 @@ class GamesCog(commands.Cog):
 
         remaining = await try_acquire(ctx.author.id, "dice")
         if remaining > 0:
-            await ctx.reply(
-                f"Slow down — try again in {remaining:.0f}s.", ephemeral=True
-            )
+            await ctx.reply(f"Slow down — try again in {remaining:.0f}s.", ephemeral=True)
             return
 
         # Roll first so the message reflects the actual outcome.
@@ -119,9 +118,7 @@ class GamesCog(commands.Cog):
     # /slots
     # ---------------------------------------------------------------- #
 
-    @commands.hybrid_command(
-        help="Spin 3 reels. Match all three for 25x your wager. Anything else loses."
-    )
+    @hybrid_command(help="Spin 3 reels. Match all three for 25x your wager. Anything else loses.")
     @app_commands.describe(wager="Cash to risk (positive integer).")
     async def slots(self, ctx: commands.Context, wager: int) -> None:
         if wager <= 0:
@@ -130,9 +127,7 @@ class GamesCog(commands.Cog):
 
         remaining = await try_acquire(ctx.author.id, "slots")
         if remaining > 0:
-            await ctx.reply(
-                f"Slow down — try again in {remaining:.0f}s.", ephemeral=True
-            )
+            await ctx.reply(f"Slow down — try again in {remaining:.0f}s.", ephemeral=True)
             return
 
         # Spin three reels independently.
@@ -147,9 +142,7 @@ class GamesCog(commands.Cog):
 
         try:
             async with get_session() as session:
-                new_balance = await change_cash(
-                    session, ctx.author.id, delta, reason=reason
-                )
+                new_balance = await change_cash(session, ctx.author.id, delta, reason=reason)
         except InsufficientFundsError as e:
             await ctx.reply(
                 f"You only have **{e.have:,}** cash — can't wager **{wager:,}**.",

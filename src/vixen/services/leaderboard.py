@@ -28,6 +28,8 @@ to spin up a Redis client.
 
 from __future__ import annotations
 
+from typing import cast
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..cache import redis as get_redis
@@ -115,4 +117,4 @@ async def total_users() -> int:
     redis = _redis_or_none()
     if redis is None:
         return 0
-    return await redis.zcard(_KEY)
+    return cast(int, await redis.zcard(_KEY))

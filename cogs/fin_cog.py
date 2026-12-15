@@ -22,12 +22,15 @@ import matplotlib
 matplotlib.use("Agg")
 
 import io
+from collections.abc import Callable
+from typing import ClassVar
 
 import discord
 import pandas as pd
 from discord import app_commands
 from discord.ext import commands
 
+from vixen.commands_typing import hybrid_command
 from vixen.services import charts
 from vixen.services.cooldown import try_acquire
 from vixen.services.finance import (
@@ -64,9 +67,7 @@ _CHART_TYPE_CHOICES: list[app_commands.Choice[str]] = [
 # --------------------------------------------------------------------------- #
 
 
-async def _render_chart(
-    ticker: str, timeframe: str, chart_type: str
-) -> tuple[bytes, str] | None:
+async def _render_chart(ticker: str, timeframe: str, chart_type: str) -> tuple[bytes, str] | None:
     """Download data and render. Returns (png_bytes, summary_line) or None on
     empty data so the caller can tell the user `ticker` doesn't exist.
     """
@@ -102,10 +103,7 @@ async def _render_chart(
     last = last_price(df)
     pct = percent_change(df)
     sign = "+" if pct >= 0 else ""
-    summary = (
-        f"**{ticker.upper()}** — last **{last:,.2f}**, "
-        f"{sign}{pct:.2f}% over **{timeframe}**"
-    )
+    summary = f"**{ticker.upper()}** — last **{last:,.2f}**, {sign}{pct:.2f}% over **{timeframe}**"
     return png, summary
 
 
@@ -125,6 +123,9 @@ class _ChartView(discord.ui.View):
     Times out after 5 minutes; after that, button clicks return a polite
     "this is stale" reply and the bot stops listening.
     """
+
+    # Attached after the class body; see `_timeframe_or` below.
+    timeframe_or: "ClassVar[Callable[[_ChartView, str], str]]"
 
     def __init__(
         self,
@@ -146,9 +147,7 @@ class _ChartView(discord.ui.View):
         for tf in TIMEFRAMES:
             self.add_item(_TimeframeButton(tf, active=(tf == initial_timeframe)))
 
-    async def interaction_check(
-        self, interaction: discord.Interaction
-    ) -> bool:
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.owner_id:
             await interaction.response.send_message(
                 "These buttons belong to whoever ran `/chart`. "
@@ -172,11 +171,7 @@ class _TimeframeButton(discord.ui.Button):
     def __init__(self, timeframe: str, *, active: bool):
         super().__init__(
             label=timeframe,
-            style=(
-                discord.ButtonStyle.primary
-                if active
-                else discord.ButtonStyle.secondary
-            ),
+            style=(discord.ButtonStyle.primary if active else discord.ButtonStyle.secondary),
             custom_id=f"chart_tf_{timeframe}",
         )
         self.timeframe = timeframe
@@ -211,9 +206,7 @@ class _TimeframeButton(discord.ui.Button):
         png, summary = result
         await interaction.edit_original_response(
             content=summary,
-            attachments=[
-                discord.File(io.BytesIO(png), filename="chart.png")
-            ],
+            attachments=[discord.File(io.BytesIO(png), filename="chart.png")],
             view=view,
         )
 
@@ -225,7 +218,7 @@ def _timeframe_or(self: _ChartView, fallback: str) -> str:
     return self.current_timeframe or fallback
 
 
-_ChartView.timeframe_or = _timeframe_or  # type: ignore[attr-defined]
+_ChartView.timeframe_or = _timeframe_or
 
 
 # --------------------------------------------------------------------------- #
@@ -256,9 +249,7 @@ class FinCog(commands.Cog):
         # between /rsi, /candles, /chart shouldn't let a user bypass.
         remaining = await try_acquire(ctx.author.id, "fin_chart")
         if remaining > 0:
-            await ctx.reply(
-                f"Slow down — try again in {remaining:.0f}s.", ephemeral=True
-            )
+            await ctx.reply(f"Slow down — try again in {remaining:.0f}s.", ephemeral=True)
             return
 
         # Slash command interactions can take longer than 3s to respond
@@ -293,9 +284,7 @@ class FinCog(commands.Cog):
     # /chart — primary command, with timeframe buttons
     # ---------------------------------------------------------------- #
 
-    @commands.hybrid_command(
-        help="Chart a ticker. Buttons let you switch timeframe in place."
-    )
+    @hybrid_command(help="Chart a ticker. Buttons let you switch timeframe in place.")
     @app_commands.describe(
         ticker="Symbol like AAPL, MSFT, BTC-USD.",
         timeframe="Lookback window. Default 3mo.",
@@ -309,15 +298,13 @@ class FinCog(commands.Cog):
         timeframe: str = DEFAULT_TIMEFRAME,
         chart_type: str = "line",
     ) -> None:
-        await self._do_chart_reply(
-            ctx, ticker, timeframe, chart_type, with_view=True
-        )
+        await self._do_chart_reply(ctx, ticker, timeframe, chart_type, with_view=True)
 
     # ---------------------------------------------------------------- #
     # /candles
     # ---------------------------------------------------------------- #
 
-    @commands.hybrid_command(help="OHLC candlestick chart with volume.")
+    @hybrid_command(help="OHLC candlestick chart with volume.")
     @app_commands.describe(
         ticker="Symbol like AAPL.",
         timeframe="Lookback window. Default 3mo.",
@@ -335,7 +322,7 @@ class FinCog(commands.Cog):
     # /rsi (backwards-compatible)
     # ---------------------------------------------------------------- #
 
-    @commands.hybrid_command(help="Price + MAs + RSI in one chart.")
+    @hybrid_command(help="Price + MAs + RSI in one chart.")
     @app_commands.describe(
         ticker="Symbol like AAPL.",
         timeframe="Lookback window. Default 3mo.",
@@ -353,7 +340,7 @@ class FinCog(commands.Cog):
     # /moving_average (backwards-compatible)
     # ---------------------------------------------------------------- #
 
-    @commands.hybrid_command(help="Price with 20- and 50-day moving averages.")
+    @hybrid_command(help="Price with 20- and 50-day moving averages.")
     @app_commands.describe(
         ticker="Symbol like AAPL.",
         timeframe="Lookback window. Default 3mo.",
@@ -371,9 +358,7 @@ class FinCog(commands.Cog):
     # /compare
     # ---------------------------------------------------------------- #
 
-    @commands.hybrid_command(
-        help="Compare 2-6 tickers, normalized to a common starting point."
-    )
+    @hybrid_command(help="Compare 2-6 tickers, normalized to a common starting point.")
     @app_commands.describe(
         tickers="Space-separated symbols, e.g. 'AAPL MSFT GOOG' (2-6 max).",
         timeframe="Lookback window. Default 3mo.",
@@ -397,15 +382,12 @@ class FinCog(commands.Cog):
                 ticker_list.append(t)
         if len(ticker_list) < 2:
             await ctx.reply(
-                "Pass at least two tickers separated by spaces, "
-                "e.g. `AAPL MSFT GOOG`.",
+                "Pass at least two tickers separated by spaces, e.g. `AAPL MSFT GOOG`.",
                 ephemeral=True,
             )
             return
         if len(ticker_list) > 6:
-            await ctx.reply(
-                "Maximum 6 tickers per comparison.", ephemeral=True
-            )
+            await ctx.reply("Maximum 6 tickers per comparison.", ephemeral=True)
             return
 
         # Same cooldown bucket as /chart — switching between chart and
@@ -413,9 +395,7 @@ class FinCog(commands.Cog):
         # bit either way.
         remaining = await try_acquire(ctx.author.id, "fin_chart")
         if remaining > 0:
-            await ctx.reply(
-                f"Slow down — try again in {remaining:.0f}s.", ephemeral=True
-            )
+            await ctx.reply(f"Slow down — try again in {remaining:.0f}s.", ephemeral=True)
             return
 
         if ctx.interaction is not None:
@@ -443,8 +423,7 @@ class FinCog(commands.Cog):
 
         if not series_by_ticker:
             await ctx.reply(
-                "Couldn't load data for any of those tickers. "
-                "Check the symbols and try again.",
+                "Couldn't load data for any of those tickers. Check the symbols and try again.",
                 ephemeral=True,
             )
             return
@@ -454,10 +433,8 @@ class FinCog(commands.Cog):
 
         # Compose a one-line summary. Show each ticker's percent move; the
         # winner gets a 🏆 emoji prefix.
-        moves = {
-            t: float(s.iloc[-1] - 100.0) for t, s in series_by_ticker.items()
-        }
-        winner = max(moves, key=moves.get)
+        moves = {t: float(s.iloc[-1] - 100.0) for t, s in series_by_ticker.items()}
+        winner = max(moves, key=moves.__getitem__)
         summary_parts = []
         for t, pct in moves.items():
             mark = "🏆 " if t == winner else ""

@@ -13,6 +13,7 @@ we render JSON so log shippers can ingest it directly.
 
 import logging
 import sys
+from typing import cast
 
 import structlog
 
@@ -48,4 +49,4 @@ def setup_logging() -> None:
 
 def get_logger(name: str | None = None) -> structlog.stdlib.BoundLogger:
     """Module-level convenience: `log = get_logger(__name__)`."""
-    return structlog.get_logger(name)
+    return cast(structlog.stdlib.BoundLogger, structlog.get_logger(name))

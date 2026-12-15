@@ -25,6 +25,7 @@ from discord import app_commands
 from discord.ext import commands
 from discord.ui import Button, Modal, TextInput, View
 
+from vixen.commands_typing import hybrid_command
 from vixen.db import get_session
 from vixen.logging import get_logger
 from vixen.services.attendance import get_ucid, set_ucid
@@ -35,7 +36,7 @@ log = get_logger(__name__)
 class _UCIDModal(Modal, title="Check into your meeting!"):
     """Asks the user for their UCID, persists it, and confirms attendance."""
 
-    ucid_input = TextInput(
+    ucid_input: "TextInput[_UCIDModal]" = TextInput(
         label="Enter your UCID",
         placeholder="Example: mdc47",
         style=discord.TextStyle.short,
@@ -50,9 +51,7 @@ class _UCIDModal(Modal, title="Check into your meeting!"):
     async def on_submit(self, interaction: discord.Interaction) -> None:
         ucid = self.ucid_input.value.strip()
         if not ucid:
-            await interaction.response.send_message(
-                "UCID can't be empty.", ephemeral=True
-            )
+            await interaction.response.send_message("UCID can't be empty.", ephemeral=True)
             return
 
         try:
@@ -88,12 +87,13 @@ class _AttendanceView(View):
         super().__init__(timeout=timeout)
         self.sig = sig
 
-        button = Button(
+        button: Button[_AttendanceView] = Button(
             label=f"Check into {sig.name}",
             style=discord.ButtonStyle.success,
             emoji="📜",
         )
-        button.callback = self._on_click
+        # discord.py documents overriding an item's callback by assignment.
+        button.callback = self._on_click  # type: ignore[method-assign]
         self.add_item(button)
 
     async def _on_click(self, interaction: discord.Interaction) -> None:
@@ -117,7 +117,7 @@ class AttendanceCog(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
 
-    @commands.hybrid_command(
+    @hybrid_command(
         name="attendance",
         help="Open a meeting check-in embed for the given SIG role.",
     )
@@ -134,9 +134,7 @@ class AttendanceCog(commands.Cog):
             view=_AttendanceView(sig),
         )
 
-    def _build_embed(
-        self, ctx: commands.Context, sig: discord.Role
-    ) -> discord.Embed:
+    def _build_embed(self, ctx: commands.Context, sig: discord.Role) -> discord.Embed:
         """Compose the announcement embed: header + countdown line.
 
         Uses Discord's <t:UNIX:R> tokens so the time-since and time-until
@@ -156,10 +154,7 @@ class AttendanceCog(commands.Cog):
         )
         embed.add_field(
             name="​",  # zero-width — we just want the value to flow without a label
-            value=(
-                f"Meeting started <t:{started}:R>\n"
-                f"Registration ends <t:{ends}:R>"
-            ),
+            value=(f"Meeting started <t:{started}:R>\nRegistration ends <t:{ends}:R>"),
             inline=False,
         )
         return embed

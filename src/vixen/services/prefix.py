@@ -21,6 +21,8 @@ write fails, the cache will catch up on its own when the TTL expires.
 
 from __future__ import annotations
 
+from typing import cast
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..cache import redis as get_redis
@@ -57,7 +59,7 @@ async def get_prefix(session: AsyncSession, guild_id: int) -> str:
     if redis is not None:
         cached = await redis.get(_cache_key(guild_id))
         if cached is not None:
-            return cached
+            return cast(str, cached)
 
     # Cache miss (or no Redis). Hit Postgres.
     row = await session.get(Guild, guild_id)

@@ -37,7 +37,8 @@ class RemindersCog(commands.Cog):
         # Start the polling loop. Cancellation happens in cog_unload below.
         self._poll.start()
 
-    def cog_unload(self) -> None:
+    # discord.py accepts a sync cog_unload (|maybecoro|); its stub types it async.
+    def cog_unload(self) -> None:  # type: ignore[override]
         self._poll.cancel()
 
     # ---------------------------------------------------------------- #
@@ -110,21 +111,16 @@ class RemindersCog(commands.Cog):
         try:
             seconds = reminders.parse_duration(duration)
         except ValueError as e:
-            await interaction.response.send_message(
-                f"Couldn't parse duration: {e}", ephemeral=True
-            )
+            await interaction.response.send_message(f"Couldn't parse duration: {e}", ephemeral=True)
             return
 
         async with get_session() as session:
-            reminder = await reminders.create(
-                session, interaction.user.id, message, seconds
-            )
+            reminder = await reminders.create(session, interaction.user.id, message, seconds)
 
         # Render the due time as Discord's <t:UNIX:R> so the user sees a
         # relative time their client localizes ("in 30 minutes").
         await interaction.response.send_message(
-            f"OK — reminding you <t:{int(reminder.due_at.timestamp())}:R>: "
-            f"_{message}_",
+            f"OK — reminding you <t:{int(reminder.due_at.timestamp())}:R>: _{message}_",
             ephemeral=True,
         )
 
@@ -138,18 +134,11 @@ class RemindersCog(commands.Cog):
             rows = await reminders.list_for_user(session, interaction.user.id)
 
         if not rows:
-            await interaction.response.send_message(
-                "No pending reminders.", ephemeral=True
-            )
+            await interaction.response.send_message("No pending reminders.", ephemeral=True)
             return
 
-        lines = [
-            f"**{r.id}.** <t:{int(r.due_at.timestamp())}:R> — {r.message}"
-            for r in rows
-        ]
-        await interaction.response.send_message(
-            "\n".join(lines), ephemeral=True
-        )
+        lines = [f"**{r.id}.** <t:{int(r.due_at.timestamp())}:R> — {r.message}" for r in rows]
+        await interaction.response.send_message("\n".join(lines), ephemeral=True)
 
     # ---------------------------------------------------------------- #
     # /remind cancel
@@ -163,9 +152,7 @@ class RemindersCog(commands.Cog):
         reminder_id: int,
     ) -> None:
         async with get_session() as session:
-            removed = await reminders.cancel(
-                session, reminder_id, interaction.user.id
-            )
+            removed = await reminders.cancel(session, reminder_id, interaction.user.id)
 
         if removed:
             await interaction.response.send_message(

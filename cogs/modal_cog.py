@@ -13,6 +13,7 @@ import discord
 from discord.ext import commands
 from discord.ui import Button, Modal, TextInput, View
 
+from vixen.commands_typing import hybrid_command
 from vixen.logging import get_logger
 
 log = get_logger(__name__)
@@ -21,7 +22,7 @@ log = get_logger(__name__)
 class _MessageModal(Modal, title="Send a message to yourself"):
     """Modal that DMs the submitter whatever text they entered."""
 
-    message_input = TextInput(
+    message_input: "TextInput[_MessageModal]" = TextInput(
         label="Your message",
         placeholder="Type what you want me to DM you...",
         style=discord.TextStyle.paragraph,
@@ -32,9 +33,7 @@ class _MessageModal(Modal, title="Send a message to yourself"):
     async def on_submit(self, interaction: discord.Interaction) -> None:
         try:
             await interaction.user.send(self.message_input.value)
-            await interaction.response.send_message(
-                "Sent — check your DMs.", ephemeral=True
-            )
+            await interaction.response.send_message("Sent — check your DMs.", ephemeral=True)
         except discord.Forbidden:
             # The user has DMs from server members closed. Tell them
             # politely; we can't DM them and also can't mass-spam the
@@ -61,17 +60,13 @@ class _DemoView(View):
         super().__init__(timeout=timeout)
 
     @discord.ui.button(label="Say Hello", style=discord.ButtonStyle.success, emoji="👋")
-    async def hello(
-        self, interaction: discord.Interaction, _button: Button
-    ) -> None:
+    async def hello(self, interaction: discord.Interaction, _button: Button) -> None:
         await interaction.response.send_message(
             f"Hello, {interaction.user.mention}!", ephemeral=True
         )
 
     @discord.ui.button(label="Send me a DM", style=discord.ButtonStyle.secondary, emoji="✉️")
-    async def open_modal(
-        self, interaction: discord.Interaction, _button: Button
-    ) -> None:
+    async def open_modal(self, interaction: discord.Interaction, _button: Button) -> None:
         await interaction.response.send_modal(_MessageModal())
 
 
@@ -81,7 +76,7 @@ class ModalCog(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
 
-    @commands.hybrid_command(name="modal", help="Open the interactive demo menu.")
+    @hybrid_command(name="modal", help="Open the interactive demo menu.")
     async def menu(self, ctx: commands.Context) -> None:
         await ctx.send(
             "Click a button to interact:",

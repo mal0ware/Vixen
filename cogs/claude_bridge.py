@@ -32,7 +32,10 @@ from discord.ext import commands
 
 from vixen.config import get_settings
 from vixen.logging import get_logger
+from vixen.services.claude_plan import normalise_plan
 from vixen.services.embeds import has_emoji
+from vixen.services.local_chat import CANNED as CANNED_REPLY
+from vixen.services.local_chat import ChatConfig, LocalChat
 
 log = get_logger(__name__)
 
@@ -184,27 +187,6 @@ def plan_has_emoji(action: dict) -> bool:
     return any(has_emoji(str(v)) or EMOJI.search(str(v)) for v in action.values())
 
 
-def normalise_plan(data) -> dict:
-    """Whatever Claude returned, as {"reply": str, "guild": str|None, "actions": [dict]}."""
-    if not isinstance(data, dict):
-        return {"reply": str(data), "actions": []}
-    plan = data.get("structured_output")
-    if not isinstance(plan, dict):
-        result = data.get("result", "")
-        try:
-            plan = json.loads(result) if isinstance(result, str) else result
-        except ValueError:
-            plan = None
-        if not isinstance(plan, dict):
-            plan = {"reply": str(result or "")}
-    actions = plan.get("actions")
-    return {
-        "reply": str(plan.get("reply") or ""),
-        "guild": str(plan["guild"]) if plan.get("guild") else None,
-        "actions": [x for x in actions if isinstance(x, dict)] if isinstance(actions, list) else [],
-    }
-
-
 def _text(interaction: discord.Interaction) -> str:
     return interaction.message.content if interaction.message else ""
 
@@ -253,6 +235,9 @@ class ClaudeBridge(commands.Cog):
         self.enabled = s.claude_bridge.lower() != "off"
         self.workdir = s.claude_workdir or str(Path.home() / "Github Stuff" / "alexandria")
         self.claude = shutil.which("claude") or "claude"
+        self.local_chat: LocalChat | None = None
+        if s.local_chat.lower() == "on":
+            self.local_chat = LocalChat(ChatConfig(model=s.local_chat_model, url=s.ollama_url))
         self.sessions: dict[int, str] = {}  # DM/channel id -> Claude session id
         self.lock = asyncio.Lock()
 
@@ -302,10 +287,17 @@ class ClaudeBridge(commands.Cog):
         await self.deliver(m, out)
 
     async def chat_only(self, m: discord.Message):
-        # Placeholder for a future chat model. No tools, no commands, no changes.
-        await m.reply(
-            "Hey. I only take requests from my owner, but I'm around.", mention_author=False
-        )
+        """Everyone but the owner: chat only. No tools, no commands, no changes.
+
+        With LOCAL_CHAT=on a local model writes the reply (services/local_chat.py);
+        otherwise, or whenever that fails, it's the fixed line.
+        """
+        text = CANNED_REPLY
+        if self.local_chat is not None:
+            server = m.guild.id if m.guild else 0
+            async with m.channel.typing():
+                text = await self.local_chat.reply(m.author.id, server, str(m.author), m.content)
+        await m.reply(text, mention_author=False, allowed_mentions=discord.AllowedMentions.none())
 
     # ------------------------------------------------------------------ claude
 

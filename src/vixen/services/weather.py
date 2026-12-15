@@ -149,7 +149,7 @@ async def geocode(city: str) -> Place | None:
     top match — Open-Meteo's relevance ranking tends to be sensible.
     """
     session = await _get_session()
-    params = {
+    params: dict[str, str | int | float] = {
         "name": city,
         "count": 1,
         "language": "en",
@@ -198,7 +198,7 @@ async def get_weather(
         raise ValueError(f"days must be 1..7, got {days}")
 
     session = await _get_session()
-    params = {
+    params: dict[str, str | int | float] = {
         "latitude": latitude,
         "longitude": longitude,
         "current": ",".join(

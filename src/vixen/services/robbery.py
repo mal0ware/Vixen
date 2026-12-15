@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import random
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, cast
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -103,7 +103,7 @@ async def do_rob(
             consuming the target's padlock — defense-in-depth so the
             target doesn't lose a 2500-cash padlock blocking a 0-cash rob.
     """
-    rng = rng or random
+    rng = cast(random.Random, rng or random)  # the module duck-types Random
 
     # Make sure both rows exist for FK + balance reads.
     thief = await get_or_create_user(session, thief_id)

@@ -15,6 +15,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from vixen.commands_typing import hybrid_command
 from vixen.logging import get_logger
 from vixen.services.cooldown import try_acquire
 from vixen.services.http import get_session
@@ -34,14 +35,12 @@ class UtilityCog(commands.Cog):
     # /dog
     # ---------------------------------------------------------------- #
 
-    @commands.hybrid_command(help="Random dog photo from dog.ceo.")
+    @hybrid_command(help="Random dog photo from dog.ceo.")
     async def dog(self, ctx: commands.Context) -> None:
         # Anti-spam — same escalating curve as everything else.
         remaining = await try_acquire(ctx.author.id, "dog")
         if remaining > 0:
-            await ctx.reply(
-                f"Slow down — try again in {remaining:.0f}s.", ephemeral=True
-            )
+            await ctx.reply(f"Slow down — try again in {remaining:.0f}s.", ephemeral=True)
             return
 
         try:
@@ -61,9 +60,7 @@ class UtilityCog(commands.Cog):
 
         url = payload.get("message")
         if not url:
-            await ctx.reply(
-                "Dog API returned an unexpected payload.", ephemeral=True
-            )
+            await ctx.reply("Dog API returned an unexpected payload.", ephemeral=True)
             return
 
         # Send as an embed so the image renders inline + has a tidy frame.
@@ -76,7 +73,7 @@ class UtilityCog(commands.Cog):
     # /echo
     # ---------------------------------------------------------------- #
 
-    @commands.hybrid_command(name="echo", help="Echo a message via webhook (admin/dev).")
+    @hybrid_command(name="echo", help="Echo a message via webhook (admin/dev).")
     @app_commands.describe(message="Message to send through the webhook.")
     @commands.has_permissions(manage_messages=True)
     async def echo(
@@ -105,9 +102,7 @@ class UtilityCog(commands.Cog):
                 status = resp.status
         except Exception:
             log.exception("echo_webhook_failed")
-            await ctx.reply(
-                "Webhook request failed. Check WEBHOOK_URL.", ephemeral=True
-            )
+            await ctx.reply("Webhook request failed. Check WEBHOOK_URL.", ephemeral=True)
             return
 
         await ctx.reply(f"Webhook delivered (HTTP {status}).", ephemeral=True)

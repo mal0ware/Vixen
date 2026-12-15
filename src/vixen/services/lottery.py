@@ -24,6 +24,7 @@ credit fails, no entries are cleared, so we don't lose state.
 from __future__ import annotations
 
 import random
+from typing import cast
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -106,7 +107,7 @@ async def draw(
     Raises:
         NoEntriesError: nobody has staked anything yet.
     """
-    rng = rng or random
+    rng = cast(random.Random, rng or random)  # the module duck-types Random
 
     rows = (await session.execute(select(LotteryEntry.user_discord_id, LotteryEntry.tickets))).all()
     if not rows:

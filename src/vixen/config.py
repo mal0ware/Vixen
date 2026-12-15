@@ -50,6 +50,11 @@ class Settings(BaseSettings):
     claude_bridge: str = Field("on", description="on | off")
     claude_workdir: str = Field("", description="Folder the headless Claude call runs in")
 
+    # --- Local chat for everyone else (services/local_chat.py). Off by default. ---
+    local_chat: str = Field("off", description="on | off")
+    local_chat_model: str = Field("qwen3.5-9b-uncensored:latest", description="Ollama model")
+    ollama_url: str = Field("http://127.0.0.1:11434", description="Ollama server")
+
     # --- Runtime ---
     env: str = Field("dev", description="dev | prod")
     log_level: str = Field("INFO")

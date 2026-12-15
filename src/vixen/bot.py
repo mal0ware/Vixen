@@ -150,7 +150,8 @@ class VixenBot(commands.Bot):
             # 1. Mirror the in-memory global tree into the dev guild.
             self.tree.copy_global_to(guild=guild_obj)
             for c in user_installed:
-                self.tree.remove_command(c.name, type=c.type, guild=guild_obj)
+                kind = getattr(c, "type", discord.AppCommandType.chat_input)
+                self.tree.remove_command(c.name, type=kind, guild=guild_obj)
             # 2. Clear the in-memory global tree so the next sync()
             #    pushes only the user-installed commands to Discord.
             self.tree.clear_commands(guild=None)

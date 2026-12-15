@@ -11,6 +11,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from vixen.commands_typing import hybrid_command
 from vixen.logging import get_logger
 
 log = get_logger(__name__)
@@ -57,7 +58,7 @@ class ModerationCog(commands.Cog):
     # /ban
     # ---------------------------------------------------------------- #
 
-    @commands.hybrid_command(help="Ban a user. Requires Ban Members permission.")
+    @hybrid_command(help="Ban a user. Requires Ban Members permission.")
     @commands.has_permissions(ban_members=True)
     @app_commands.describe(
         user="User to ban (mention or ID).",
@@ -108,7 +109,7 @@ class ModerationCog(commands.Cog):
     # /unban
     # ---------------------------------------------------------------- #
 
-    @commands.hybrid_command(help="Unban a user by ID. Requires Ban Members permission.")
+    @hybrid_command(help="Unban a user by ID. Requires Ban Members permission.")
     @commands.has_permissions(ban_members=True)
     @app_commands.describe(
         user_id="Discord user ID to unban (digits, no mention).",
@@ -129,9 +130,7 @@ class ModerationCog(commands.Cog):
         # mention syntax; isdigit then confirms we have a usable id.
         cleaned = user_id.strip("<@!>")
         if not cleaned.isdigit():
-            await ctx.reply(
-                "Pass a numeric Discord user ID (or a mention).", ephemeral=True
-            )
+            await ctx.reply("Pass a numeric Discord user ID (or a mention).", ephemeral=True)
             return
 
         try:
@@ -174,7 +173,7 @@ class ModerationCog(commands.Cog):
     # /kick
     # ---------------------------------------------------------------- #
 
-    @commands.hybrid_command(help="Kick a user. Requires Kick Members permission.")
+    @hybrid_command(help="Kick a user. Requires Kick Members permission.")
     @commands.has_permissions(kick_members=True)
     @app_commands.describe(
         user="User to kick.",

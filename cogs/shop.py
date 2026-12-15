@@ -11,6 +11,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from vixen.commands_typing import hybrid_command
 from vixen.db import get_session
 from vixen.services.cooldown import try_acquire
 from vixen.services.economy import InsufficientFundsError
@@ -27,8 +28,7 @@ from vixen.services.shop import (
 # we materialize it once at import. Discord's slash-choices cap is 25 —
 # plenty of headroom for the current 5-item catalog.
 _ITEM_CHOICES: list[app_commands.Choice[str]] = [
-    app_commands.Choice(name=f"{item.emoji} {item.name}", value=item.key)
-    for item in ITEMS.values()
+    app_commands.Choice(name=f"{item.emoji} {item.name}", value=item.key) for item in ITEMS.values()
 ]
 
 
@@ -42,7 +42,7 @@ class ShopCog(commands.Cog):
     # /shop
     # ---------------------------------------------------------------- #
 
-    @commands.hybrid_command(help="Browse the item catalog.")
+    @hybrid_command(help="Browse the item catalog.")
     async def shop(self, ctx: commands.Context) -> None:
         embed = discord.Embed(
             title="Vixen Shop",
@@ -65,7 +65,7 @@ class ShopCog(commands.Cog):
     # /buy
     # ---------------------------------------------------------------- #
 
-    @commands.hybrid_command(help="Buy an item from the shop.")
+    @hybrid_command(help="Buy an item from the shop.")
     @app_commands.describe(
         item="What to buy.",
         qty="How many. Default 1.",
@@ -83,16 +83,12 @@ class ShopCog(commands.Cog):
 
         remaining = await try_acquire(ctx.author.id, "shop_buy")
         if remaining > 0:
-            await ctx.reply(
-                f"Slow down — try again in {remaining:.0f}s.", ephemeral=True
-            )
+            await ctx.reply(f"Slow down — try again in {remaining:.0f}s.", ephemeral=True)
             return
 
         try:
             async with get_session() as session:
-                cost, new_balance, new_qty = await buy_item(
-                    session, ctx.author.id, item, qty
-                )
+                cost, new_balance, new_qty = await buy_item(session, ctx.author.id, item, qty)
         except UnknownItemError:
             await ctx.reply(f"No item with key `{item}`.", ephemeral=True)
             return
@@ -114,7 +110,7 @@ class ShopCog(commands.Cog):
     # /sell
     # ---------------------------------------------------------------- #
 
-    @commands.hybrid_command(help="Sell an item back to the shop.")
+    @hybrid_command(help="Sell an item back to the shop.")
     @app_commands.describe(
         item="What to sell.",
         qty="How many. Default 1.",
@@ -132,16 +128,12 @@ class ShopCog(commands.Cog):
 
         remaining = await try_acquire(ctx.author.id, "shop_sell")
         if remaining > 0:
-            await ctx.reply(
-                f"Slow down — try again in {remaining:.0f}s.", ephemeral=True
-            )
+            await ctx.reply(f"Slow down — try again in {remaining:.0f}s.", ephemeral=True)
             return
 
         try:
             async with get_session() as session:
-                payout, new_balance, new_qty = await sell_item(
-                    session, ctx.author.id, item, qty
-                )
+                payout, new_balance, new_qty = await sell_item(session, ctx.author.id, item, qty)
         except UnknownItemError:
             await ctx.reply(f"No item with key `{item}`.", ephemeral=True)
             return
@@ -163,7 +155,7 @@ class ShopCog(commands.Cog):
     # /inventory
     # ---------------------------------------------------------------- #
 
-    @commands.hybrid_command(
+    @hybrid_command(
         name="inventory",
         aliases=["inv"],
         help="View your or another user's items.",
@@ -196,9 +188,7 @@ class ShopCog(commands.Cog):
                     # it. Surface by key so it isn't silently invisible.
                     lines.append(f"`{item_key}` x **{qty}**")
                 else:
-                    lines.append(
-                        f"{catalog_item.emoji} **{catalog_item.name}** x **{qty}**"
-                    )
+                    lines.append(f"{catalog_item.emoji} **{catalog_item.name}** x **{qty}**")
             embed.description = "\n".join(lines)
 
         await ctx.reply(embed=embed)

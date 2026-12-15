@@ -19,6 +19,8 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from vixen.commands_typing import hybrid_command
+
 # Maps a cog *class name* to a (display_label, sort_order) tuple. Lower
 # sort_order appears first in the overview embed. Adjust labels here to
 # rename categories without touching the cogs themselves.
@@ -65,7 +67,7 @@ class HelpCog(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
 
-    @commands.hybrid_command(name="help", help="Show help or details for a command.")
+    @hybrid_command(name="help", help="Show help or details for a command.")
     @app_commands.describe(name="Optional command name. Omit for the full overview.")
     async def help(
         self,
@@ -111,6 +113,9 @@ class HelpCog(commands.Cog):
             None,
         )
         if slash_cmd is not None:
+            # Vixen registers no context menus, so this is always a slash
+            # Command/Group here; the assert narrows the union for mypy.
+            assert not isinstance(slash_cmd, app_commands.ContextMenu)
             embed = discord.Embed(
                 title=f"Help • /{slash_cmd.name}",
                 description=slash_cmd.description or "_No description._",

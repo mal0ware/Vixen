@@ -17,6 +17,7 @@ from discord import app_commands
 from discord.ext import commands
 from discord.ui import Button, View
 
+from vixen.commands_typing import hybrid_command
 from vixen.db import get_session
 from vixen.services.cooldown import try_acquire
 from vixen.services.economy import InsufficientFundsError, change_cash
@@ -75,9 +76,7 @@ class _RPSView(View):
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.owner_id:
-            await interaction.response.send_message(
-                "Run your own `/rps` to play.", ephemeral=True
-            )
+            await interaction.response.send_message("Run your own `/rps` to play.", ephemeral=True)
             return False
         return True
 
@@ -94,9 +93,7 @@ class _PickButton(Button):
     async def callback(self, interaction: discord.Interaction) -> None:
         view: _RPSView = self.view  # type: ignore[assignment]
         if view._settled:
-            await interaction.response.send_message(
-                "Round already resolved.", ephemeral=True
-            )
+            await interaction.response.send_message("Round already resolved.", ephemeral=True)
             return
         view._settled = True
 
@@ -105,7 +102,7 @@ class _PickButton(Button):
         for child in view.children:
             child.disabled = True  # type: ignore[attr-defined]
             if child is self:
-                child.style = discord.ButtonStyle.success  # type: ignore[attr-defined]
+                child.style = discord.ButtonStyle.success
             else:
                 child.style = discord.ButtonStyle.secondary  # type: ignore[attr-defined]
 
@@ -123,27 +120,17 @@ class _PickButton(Button):
             reason = "rps_win" if result == 1 else "rps_loss"
             try:
                 async with get_session() as session:
-                    new_balance = await change_cash(
-                        session, view.owner_id, delta, reason=reason
-                    )
+                    new_balance = await change_cash(session, view.owner_id, delta, reason=reason)
             except InsufficientFundsError as e:
                 # Edge case: user spent their cash between starting the
                 # round and clicking. Reject the round result by undoing
                 # the lock — they can /rps again with a smaller stake.
-                cash_line = (
-                    f"\n_(Couldn't settle wager: only {e.have:,} cash on hand.)_"
-                )
+                cash_line = f"\n_(Couldn't settle wager: only {e.have:,} cash on hand.)_"
             else:
                 if result == 1:
-                    cash_line = (
-                        f"\nWon **{view.wager:,}** cash. "
-                        f"Balance: **{new_balance:,}**."
-                    )
+                    cash_line = f"\nWon **{view.wager:,}** cash. Balance: **{new_balance:,}**."
                 else:
-                    cash_line = (
-                        f"\nLost **{view.wager:,}** cash. "
-                        f"Balance: **{new_balance:,}**."
-                    )
+                    cash_line = f"\nLost **{view.wager:,}** cash. Balance: **{new_balance:,}**."
 
         # Outcome message + colour.
         if result == 1:
@@ -184,9 +171,9 @@ class ViewsCog(commands.Cog):
     # /rps
     # ---------------------------------------------------------------- #
 
-    @commands.hybrid_command(
+    @hybrid_command(
         aliases=["rock_paper_scissors"],
-        help="Play rock-paper-scissors against Vixen. Pass a wager to bet cash."
+        help="Play rock-paper-scissors against Vixen. Pass a wager to bet cash.",
     )
     @app_commands.describe(
         wager="Optional cash wager. 0 = play for fun.",

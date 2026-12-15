@@ -18,6 +18,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from vixen.commands_typing import hybrid_command
 from vixen.logging import get_logger
 
 log = get_logger(__name__)
@@ -49,7 +50,7 @@ class AdminCog(commands.Cog):
     # /sync
     # ---------------------------------------------------------------- #
 
-    @commands.hybrid_command(
+    @hybrid_command(
         name="sync",
         help="(Owner) Resync slash commands.",
     )
@@ -71,9 +72,7 @@ class AdminCog(commands.Cog):
 
         if scope == "guild":
             if ctx.guild is None:
-                await ctx.reply(
-                    "Use scope='global' from DMs.", ephemeral=True
-                )
+                await ctx.reply("Use scope='global' from DMs.", ephemeral=True)
                 return
             synced = await self.bot.tree.sync(guild=ctx.guild)
             log.info("sync_done", scope="guild", guild_id=ctx.guild.id, count=len(synced))
@@ -85,8 +84,7 @@ class AdminCog(commands.Cog):
             synced = await self.bot.tree.sync()
             log.info("sync_done", scope="global", count=len(synced))
             await ctx.reply(
-                f"Synced **{len(synced)}** commands globally. "
-                "Propagation can take up to an hour.",
+                f"Synced **{len(synced)}** commands globally. Propagation can take up to an hour.",
                 ephemeral=True,
             )
 
@@ -94,7 +92,7 @@ class AdminCog(commands.Cog):
     # /reload-cog
     # ---------------------------------------------------------------- #
 
-    @commands.hybrid_command(
+    @hybrid_command(
         name="reload-cog",
         help="(Owner) Hot-reload a cog by name (e.g. shop, fin_cog).",
     )
@@ -144,7 +142,7 @@ class AdminCog(commands.Cog):
     # /debug-commands
     # ---------------------------------------------------------------- #
 
-    @commands.hybrid_command(
+    @hybrid_command(
         name="debug-commands",
         help="(Owner) List all registered application commands.",
     )

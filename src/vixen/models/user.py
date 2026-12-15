@@ -10,10 +10,16 @@ primary key (no surrogate `id` column), so foreign keys from other tables
 are also Discord IDs. Easier to grep, no extra join.
 """
 
+from typing import TYPE_CHECKING
+
 from sqlalchemy import BigInteger, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .base import Base, TimestampMixin
+
+if TYPE_CHECKING:
+    from .inventory import InventoryItem
+    from .transaction import Transaction
 
 
 class User(Base, TimestampMixin):
@@ -34,9 +40,7 @@ class User(Base, TimestampMixin):
     # field for any free-form personal id. NULL = user hasn't registered.
     ucid: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
-    inventory_items: Mapped[list["InventoryItem"]] = relationship(  # noqa: F821
+    inventory_items: Mapped[list["InventoryItem"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
-    transactions: Mapped[list["Transaction"]] = relationship(  # noqa: F821
-        back_populates="user"
-    )
+    transactions: Mapped[list["Transaction"]] = relationship(back_populates="user")

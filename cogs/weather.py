@@ -12,6 +12,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from vixen.commands_typing import hybrid_command
 from vixen.services.cooldown import try_acquire
 from vixen.services.weather import (
     Place,
@@ -96,16 +97,14 @@ class WeatherCog(commands.Cog):
     # /weather
     # ---------------------------------------------------------------- #
 
-    @commands.hybrid_command(help="Show current weather + 3-day forecast for a city.")
+    @hybrid_command(help="Show current weather + 3-day forecast for a city.")
     @app_commands.describe(city="City name (e.g. Boston, Tokyo, Reykjavik).")
     async def weather(self, ctx: commands.Context, *, city: str) -> None:
         # Same cooldown as fin charts — both involve outbound HTTP and the
         # anti-spam goal is identical.
         remaining = await try_acquire(ctx.author.id, "weather")
         if remaining > 0:
-            await ctx.reply(
-                f"Slow down — try again in {remaining:.0f}s.", ephemeral=True
-            )
+            await ctx.reply(f"Slow down — try again in {remaining:.0f}s.", ephemeral=True)
             return
 
         # The whole pipeline (geocode + forecast) can take ~1s on cold
@@ -129,7 +128,7 @@ class WeatherCog(commands.Cog):
     # /forecast
     # ---------------------------------------------------------------- #
 
-    @commands.hybrid_command(help="Show a multi-day forecast for a city (1-7 days).")
+    @hybrid_command(help="Show a multi-day forecast for a city (1-7 days).")
     @app_commands.describe(
         city="City name.",
         days="How many days (1-7). Default 5.",
@@ -146,9 +145,7 @@ class WeatherCog(commands.Cog):
 
         remaining = await try_acquire(ctx.author.id, "weather")
         if remaining > 0:
-            await ctx.reply(
-                f"Slow down — try again in {remaining:.0f}s.", ephemeral=True
-            )
+            await ctx.reply(f"Slow down — try again in {remaining:.0f}s.", ephemeral=True)
             return
 
         if ctx.interaction is not None:

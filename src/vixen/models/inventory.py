@@ -10,10 +10,15 @@ We add a real `items` table when the catalog grows or admins need to edit
 items at runtime.
 """
 
+from typing import TYPE_CHECKING
+
 from sqlalchemy import BigInteger, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .base import Base, TimestampMixin
+
+if TYPE_CHECKING:
+    from .user import User
 
 
 class InventoryItem(Base, TimestampMixin):
@@ -31,4 +36,4 @@ class InventoryItem(Base, TimestampMixin):
     item_key: Mapped[str] = mapped_column(String(64), nullable=False)
     quantity: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
-    user: Mapped["User"] = relationship(back_populates="inventory_items")  # noqa: F821
+    user: Mapped["User"] = relationship(back_populates="inventory_items")

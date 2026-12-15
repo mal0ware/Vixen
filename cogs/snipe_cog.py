@@ -20,6 +20,7 @@ import discord
 from discord.ext import commands
 from discord.ui import Button, Modal, TextInput, View
 
+from vixen.commands_typing import hybrid_command
 from vixen.db import get_session
 from vixen.models import SnipeScore
 from vixen.services import snipe
@@ -35,7 +36,7 @@ PAGE_SIZE = 4
 class _PageModal(Modal):
     """Lets the user type a page number directly. Validates 1..total."""
 
-    page_input = TextInput(
+    page_input: "TextInput[_PageModal]" = TextInput(
         label="Page",
         placeholder="e.g. 3, 12",
         style=discord.TextStyle.short,
@@ -87,9 +88,7 @@ class _NavButton(Button):
         emoji: str,
         direction: str,  # 'first' | 'prev' | 'next' | 'last'
     ):
-        super().__init__(
-            label=label, emoji=emoji, style=discord.ButtonStyle.blurple
-        )
+        super().__init__(label=label, emoji=emoji, style=discord.ButtonStyle.blurple)
         self.direction = direction
 
     async def callback(self, interaction: discord.Interaction) -> None:
@@ -168,15 +167,11 @@ class _LeaderboardView(View):
             (self.next, at_last),
             (self.last, at_last),
         ):
-            btn.style = (
-                discord.ButtonStyle.red if disabled else discord.ButtonStyle.blurple
-            )
+            btn.style = discord.ButtonStyle.red if disabled else discord.ButtonStyle.blurple
 
         self.goto.label = self._page_label()
 
-    async def interaction_check(
-        self, interaction: discord.Interaction
-    ) -> bool:
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.ctx.author.id:
             await interaction.response.send_message(
                 "Run your own `/snipe_leaderboard` to scroll the board.",
@@ -188,9 +183,7 @@ class _LeaderboardView(View):
     async def update_message(self, interaction: discord.Interaction) -> None:
         """Refresh button state, rebuild the embed, edit the message."""
         self._refresh_button_state()
-        await interaction.response.edit_message(
-            embed=self.generate_embed(), view=self
-        )
+        await interaction.response.edit_message(embed=self.generate_embed(), view=self)
 
     def generate_embed(self) -> discord.Embed:
         embed = discord.Embed(
@@ -235,7 +228,7 @@ class SnipeCog(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
 
-    @commands.hybrid_command(
+    @hybrid_command(
         name="snipe_leaderboard",
         help="Show the snipe-game leaderboard.",
     )

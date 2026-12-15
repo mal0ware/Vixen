@@ -16,6 +16,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from vixen.commands_typing import hybrid_command
 from vixen.db import get_session
 from vixen.services.cooldown import try_acquire
 from vixen.services.robbery import TargetBrokeError, do_rob
@@ -27,9 +28,7 @@ class RobberyCog(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
 
-    @commands.hybrid_command(
-        help="Try to rob another user. 50% success, padlocks block."
-    )
+    @hybrid_command(help="Try to rob another user. 50% success, padlocks block.")
     @app_commands.describe(target="Who to rob.")
     async def rob(
         self,
@@ -46,9 +45,7 @@ class RobberyCog(commands.Cog):
 
         remaining = await try_acquire(ctx.author.id, "rob")
         if remaining > 0:
-            await ctx.reply(
-                f"Slow down — try again in {remaining:.0f}s.", ephemeral=True
-            )
+            await ctx.reply(f"Slow down — try again in {remaining:.0f}s.", ephemeral=True)
             return
 
         try:
@@ -82,9 +79,7 @@ class RobberyCog(commands.Cog):
                     f"Your balance: **{result.thief_balance:,}**."
                 )
             else:
-                await ctx.reply(
-                    "🚓 Caught! Lucky for you, you had no cash to lose."
-                )
+                await ctx.reply("🚓 Caught! Lucky for you, you had no cash to lose.")
 
 
 async def setup(bot: commands.Bot) -> None:

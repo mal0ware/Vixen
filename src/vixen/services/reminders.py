@@ -20,8 +20,9 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, datetime, timedelta
+from typing import Any, cast
 
-from sqlalchemy import delete, select
+from sqlalchemy import CursorResult, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import Reminder
@@ -121,7 +122,8 @@ async def cancel(session: AsyncSession, reminder_id: int, user_id: int) -> bool:
             Reminder.user_discord_id == user_id,
         )
     )
-    return (result.rowcount or 0) > 0
+    # DELETE yields a CursorResult at runtime; execute() is typed as plain Result.
+    return (cast(CursorResult[Any], result).rowcount or 0) > 0
 
 
 async def due(session: AsyncSession, now: datetime | None = None) -> list[Reminder]:

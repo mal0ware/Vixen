@@ -12,6 +12,7 @@ can't even see fishing_rod or padlock here, since /use can't act on them.
 from discord import app_commands
 from discord.ext import commands
 
+from vixen.commands_typing import hybrid_command
 from vixen.db import get_session
 from vixen.services.cooldown import try_acquire
 from vixen.services.items import ITEMS
@@ -34,7 +35,7 @@ class UseCog(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
 
-    @commands.hybrid_command(help="Use a consumable item from your inventory.")
+    @hybrid_command(help="Use a consumable item from your inventory.")
     @app_commands.describe(item="Which consumable to use.")
     @app_commands.choices(item=_USABLE_CHOICES)
     async def use(self, ctx: commands.Context, item: str) -> None:
@@ -43,9 +44,7 @@ class UseCog(commands.Cog):
         # gate it.
         remaining = await try_acquire(ctx.author.id, "use")
         if remaining > 0:
-            await ctx.reply(
-                f"Slow down — try again in {remaining:.0f}s.", ephemeral=True
-            )
+            await ctx.reply(f"Slow down — try again in {remaining:.0f}s.", ephemeral=True)
             return
 
         try:
@@ -64,9 +63,7 @@ class UseCog(commands.Cog):
             )
             return
         except InsufficientItemsError as e:
-            await ctx.reply(
-                f"You don't have any `{e.item_key}` to use.", ephemeral=True
-            )
+            await ctx.reply(f"You don't have any `{e.item_key}` to use.", ephemeral=True)
             return
 
         await ctx.reply(flavor)

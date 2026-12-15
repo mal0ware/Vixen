@@ -35,6 +35,7 @@ import numpy as np
 from discord import app_commands
 from discord.ext import commands
 
+from vixen.commands_typing import hybrid_command
 from vixen.logging import get_logger
 from vixen.services.cooldown import try_acquire
 from vixen.services.http import get_session
@@ -85,7 +86,7 @@ class DogeCog(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
 
-    @commands.hybrid_command(name="doge", help="Plot DOGE.gov savings (grants/contracts/leases).")
+    @hybrid_command(name="doge", help="Plot DOGE.gov savings (grants/contracts/leases).")
     @app_commands.describe(
         endpoint="Which feed to query.",
         sort_by="Field to sort by (default: savings).",
@@ -106,22 +107,18 @@ class DogeCog(commands.Cog):
         # values cause a 400 from upstream; better to short-circuit here
         # with a clearer message.
         if not 1 <= per_page <= 500:
-            await ctx.reply(
-                "`per_page` must be between 1 and 500.", ephemeral=True
-            )
+            await ctx.reply("`per_page` must be between 1 and 500.", ephemeral=True)
             return
 
         remaining = await try_acquire(ctx.author.id, "doge")
         if remaining > 0:
-            await ctx.reply(
-                f"Slow down — try again in {remaining:.0f}s.", ephemeral=True
-            )
+            await ctx.reply(f"Slow down — try again in {remaining:.0f}s.", ephemeral=True)
             return
 
         if ctx.interaction is not None:
             await ctx.defer()
 
-        params = {
+        params: dict[str, str | int] = {
             "sort_by": sort_by,
             "sort_order": sort_order,
             "page": page,
@@ -132,9 +129,7 @@ class DogeCog(commands.Cog):
             session = await get_session()
             async with session.get(f"{_API_BASE}/{endpoint}", params=params) as resp:
                 if resp.status != 200:
-                    await ctx.reply(
-                        f"DOGE API returned HTTP {resp.status}.", ephemeral=True
-                    )
+                    await ctx.reply(f"DOGE API returned HTTP {resp.status}.", ephemeral=True)
                     return
                 data = await resp.json()
         except Exception:
@@ -152,15 +147,11 @@ class DogeCog(commands.Cog):
             savings = [float(r["savings"]) for r in rows if r.get("savings") is not None]
         except (KeyError, TypeError, ValueError):
             log.warning("doge_payload_unexpected", endpoint=endpoint)
-            await ctx.reply(
-                "DOGE API response missing expected fields.", ephemeral=True
-            )
+            await ctx.reply("DOGE API response missing expected fields.", ephemeral=True)
             return
 
         if not savings:
-            await ctx.reply(
-                f"No {endpoint} savings data on page {page}.", ephemeral=True
-            )
+            await ctx.reply(f"No {endpoint} savings data on page {page}.", ephemeral=True)
             return
 
         png = _render_boxplot(savings)

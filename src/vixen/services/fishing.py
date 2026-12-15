@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import random
 from dataclasses import dataclass
+from typing import cast
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -75,7 +76,7 @@ class NoRodError(EconomyError):
 
 def _pick_catch(rng: random.Random | None = None) -> Catch:
     """Pick one catch using the weight column. Test seam: pass a seeded RNG."""
-    rng = rng or random
+    rng = cast(random.Random, rng or random)  # the module duck-types Random
     return rng.choices(
         population=CATCH_TABLE,
         weights=[c.weight for c in CATCH_TABLE],
