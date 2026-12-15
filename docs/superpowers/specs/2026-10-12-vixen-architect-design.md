@@ -1,6 +1,25 @@
 # Vixen Architect — Claude operates Discord servers through Vixen
 
-_Design spec · 2026-10-12 · status: draft for review · revised 2026-12-13: Claude can be reached from Discord (§4a)_
+_Design spec · 2026-10-12 · revised 2026-12-13 (§4a) · status checked against the code 2026-12-15 (see "Where the code stands" below)_
+
+## Where the code stands (2026-12-15)
+
+This spec is the long-term design. What exists today is smaller and was built first because Mal wanted to talk to Vixen directly.
+
+| Spec piece | State on 2026-12-15 |
+|---|---|
+| §4a talking to Claude from Discord | **Built, narrower**: `cogs/claude_bridge.py`. Only `OWNER_USER_ID` reaches Claude (Mal decided no allowlist for now). There is no `CLAUDE_ALLOWED_USERS` and no `CLAUDE_CHANNELS` yet; the bridge answers his DMs and @mentions anywhere. Everyone else gets one fixed chat reply. |
+| Claude's side | **Different from §3**: no `vixen-mcp` and no ops API yet. Vixen runs a headless `claude -p` call on the PC, in Alexandria, with MCP servers and skills turned off. Claude returns JSON: a reply and optional typed actions. |
+| Plans (Phase 2) | **Partly built**: twelve typed actions, an Approve/Cancel button only the owner's ID can press, writes limited to `CLAUDE_MANAGED_GUILDS`. Administrator is refused, and so is emoji. No stored plans or preconditions yet. |
+| `/claude off` (§4a.8) | Built as plain text: "claude off" / "claude on" from the owner. |
+| Journal (§5) | **Not built.** A read-only REST indexer (`scripts/discord_index.py`, SQLite with full-text search) and meaning search (`scripts/discord_semantic.py`) cover searching history for now. |
+| Phase 3 blueprints | **Not built.** MΛL's server was laid out once by a one-off script on 2026-12-14. Colour roles and embed designs are in `data/` and `src/vixen/services/`. |
+| Hosting (§9) | **Not done.** Vixen runs only on the PC. `docs/design/2026-12-15-roles-embeds-hosting.md` compares Hetzner with Oracle Always Free and splits the bridge so Claude credentials stay on the PC. |
+| Hard refusals (§4) | Partly enforced: no Administrator, managed servers only, owner-only approval. Ownership transfer and deleting the server are not actions at all. |
+
+Changed decisions:
+- **One bot.** The separate Claude Discord-plugin bot was dropped. Two connections on one token would both answer, and Mal wanted to talk to Vixen itself.
+- **Vixen does not hold Administrator** in MΛL's server. Mal re-invited it with Manage Server, Roles, Channels, Messages and Webhooks only. So it can't give out permissions it lacks, and it can't arrange roles above its own.
 
 ## 1. Intent
 
@@ -82,6 +101,8 @@ token on the laptop, duplicate safety logic in two places, and couldn't read
 the journal without exposing Postgres. One authority (Vixen) is simpler.
 
 ## 4a. Talking to Claude from Discord (added 2026-12-13)
+
+> As built, only the owner is allowed; rules 1 to 3 describe the later allowlist. See "Where the code stands".
 
 Mal can talk to Claude through Vixen, by DM or in a server channel. Access is
 decided by **user ID only**:
