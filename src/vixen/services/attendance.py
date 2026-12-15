@@ -23,9 +23,7 @@ async def get_ucid(session: AsyncSession, user_id: int) -> str | None:
     return user.ucid if user is not None else None
 
 
-async def set_ucid(
-    session: AsyncSession, user_id: int, ucid: str
-) -> None:
+async def set_ucid(session: AsyncSession, user_id: int, ucid: str) -> None:
     """Persist a UCID for a user. Creates the User row if it doesn't exist.
 
     Empty / whitespace-only UCIDs are rejected — the cog should validate

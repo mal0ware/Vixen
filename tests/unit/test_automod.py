@@ -24,7 +24,26 @@ def test_rate_limit_times_out_once_per_burst():
     verdicts = [g.check(1, 2, f"m{i}", i * 0.5).action for i in range(5)]
     assert verdicts[:3] == ["allow"] * 3
     assert verdicts[3] == "delete_timeout"
-    assert verdicts[4] == "allow"  # the counter reset after the timeout
+    assert verdicts[4] == "delete"  # muted for a while after the burst
+    assert g.check(1, 2, "later", 2.0 + g.config.mute_s + 1).allowed
+
+
+def test_prune_drops_idle_members():
+    g = MessageGuard()
+    g.check(1, 2, "hello", 0.0)
+    g.prune(1000.0)
+    assert not g._times and not g._recent
+
+
+def test_raid_active_window():
+    r = RaidGuard(AutomodConfig(raid_joins=2, raid_window_s=10))
+    r.on_join(1, 0)
+    assert r.on_join(1, 1) and r.active(1, 5) and not r.active(1, 12)
+
+
+def test_exempt_roles_capped_at_twenty():
+    rules = native_rules(AutomodConfig(), list(range(30)), None)
+    assert all(len(r["exempt_roles"]) == 20 for r in rules)
 
 
 def test_rate_window_slides():

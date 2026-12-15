@@ -58,6 +58,7 @@ import re
 import sqlite3
 import sys
 import zipfile
+import zlib
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -126,7 +127,7 @@ class Package:
         try:
             with self.open_text(lower) as f:
                 return json.load(f)
-        except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError, zipfile.BadZipFile, zlib.error):
             return None
 
 
@@ -209,7 +210,7 @@ def iter_messages(pkg: Package, folder: str, files: set[str]) -> Iterator[Any]:
         try:
             with pkg.open_text(folder + "messages.csv") as f:
                 yield from csv.DictReader(f)
-        except (UnicodeDecodeError, csv.Error, OSError):
+        except (UnicodeDecodeError, csv.Error, OSError, zipfile.BadZipFile, zlib.error):
             yield None
 
 
@@ -364,7 +365,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         data = load_export(export, args.author_name)
-    except (FileNotFoundError, zipfile.BadZipFile) as e:
+    except (FileNotFoundError, zipfile.BadZipFile, zlib.error) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
     for w in data.warnings:

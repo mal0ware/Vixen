@@ -20,6 +20,7 @@ While Vixen is offline:
 
 from __future__ import annotations
 
+import asyncio
 import io
 import time
 from datetime import UTC, datetime, timedelta
@@ -27,6 +28,7 @@ from datetime import UTC, datetime, timedelta
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
+from sqlalchemy.exc import IntegrityError
 
 from vixen.config import get_settings
 from vixen.db import get_session
@@ -35,7 +37,13 @@ from vixen.services import automod as am
 from vixen.services import community as cm
 from vixen.services import community_store as cs
 from vixen.services import leveling as lv
-from vixen.services.embeds import EmbedDesignError, design_names, load_design, to_payload
+from vixen.services.embeds import (
+    EmbedDesignError,
+    design_names,
+    has_emoji,
+    load_design,
+    to_payload,
+)
 from vixen.services.scheduling import parse_every
 
 log = get_logger(__name__)
@@ -43,6 +51,8 @@ NO_PINGS = discord.AllowedMentions.none()
 TICKET_OPEN_ID = "vixen:ticket:open"
 TICKET_CLOSE_ID = "vixen:ticket:close"
 WARN_ESCALATE = 3  # warnings in 30 days that trigger a timeout
+TICKET_COOLDOWN_S = 600.0  # one new ticket per member per 10 minutes
+TICKET_MAX_OPEN = 25  # open tickets per server
 
 
 def owner_only():
@@ -65,21 +75,36 @@ class Community(commands.Cog):
         self.guard = am.MessageGuard()
         self.raid = am.RaidGuard()
         self._cfg_cache: dict[int, tuple[float, object]] = {}
+        # Things Vixen did itself, so the mod log doesn't report them twice.
+        self._deleted_by_me: set[int] = set()
+        self._roles_by_me: dict[tuple[int, int], float] = {}
+        self._raid_joins: dict[int, int] = {}
+        # XP cooldown in memory, so most messages never touch the database.
+        self._xp_last: dict[tuple[int, int], float] = {}
+        # Ticket abuse limits and double-click protection.
+        self._ticket_last: dict[tuple[int, int], float] = {}
+        self._locks: dict[object, asyncio.Lock] = {}
         self.scheduler.start()
+        self.housekeeping.start()
 
     def cog_unload(self) -> None:
         self.scheduler.cancel()
+        self.housekeeping.cancel()
 
     # ------------------------------------------------------------------ helpers
+
+    def lock(self, key) -> asyncio.Lock:
+        return self._locks.setdefault(key, asyncio.Lock())
 
     async def config(self, guild_id: int):
         """Settings, cached for 30 seconds so busy channels don't hit the database per message."""
         hit = self._cfg_cache.get(guild_id)
         if hit and time.monotonic() - hit[0] < 30:
             return hit[1]
-        async with get_session() as s:
-            cfg = await cs.get_config(s, guild_id)
-            s.expunge(cfg)
+        async with self.lock(("config", guild_id)):
+            async with get_session() as s:
+                cfg = await cs.get_config(s, guild_id)
+                s.expunge(cfg)
         self._cfg_cache[guild_id] = (time.monotonic(), cfg)
         return cfg
 
@@ -95,6 +120,19 @@ class Community(commands.Cog):
             except discord.HTTPException:
                 log.warning("modlog_send_failed", guild_id=guild.id)
 
+    def loggable(self, channel) -> bool:
+        """Only log message text from channels everyone can read: no private channels or tickets."""
+        if isinstance(channel, discord.Thread):
+            if channel.type is discord.ChannelType.private_thread:
+                return False
+            channel = channel.parent
+        if channel is None or not hasattr(channel, "permissions_for"):
+            return False
+        return channel.permissions_for(channel.guild.default_role).view_channel
+
+    def mark_role_change(self, member: discord.Member) -> None:
+        self._roles_by_me[(member.guild.id, member.id)] = time.monotonic() + 10
+
     async def record_case(
         self, guild: discord.Guild, action: str, target: discord.abc.User, moderator, reason
     ):
@@ -108,6 +146,18 @@ class Community(commands.Cog):
             ),
         )
         return no
+
+    @tasks.loop(minutes=5)
+    async def housekeeping(self):
+        now = time.monotonic()
+        self.guard.prune(now)
+        self._xp_last = {k: t for k, t in self._xp_last.items() if now - t < lv.COOLDOWN_S}
+        self._roles_by_me = {k: t for k, t in self._roles_by_me.items() if t > now}
+        self._ticket_last = {
+            k: t for k, t in self._ticket_last.items() if now - t < TICKET_COOLDOWN_S
+        }
+        if len(self._deleted_by_me) > 5000:
+            self._deleted_by_me.clear()
 
     # ------------------------------------------------------------------ messages
 
@@ -130,10 +180,13 @@ class Community(commands.Cog):
         v = self.guard.check(m.guild.id, m.author.id, m.content, time.monotonic(), mentions, exempt)
         if v.allowed:
             return False
+        self._deleted_by_me.add(m.id)
         try:
             await m.delete()
         except discord.HTTPException:
             pass
+        if v.reason.startswith("still cooling down"):
+            return True  # the burst was already recorded as one case
         me = m.guild.me
         if v.action == "delete_timeout" and me.guild_permissions.moderate_members:
             try:
@@ -145,10 +198,17 @@ class Community(commands.Cog):
         return True
 
     async def give_xp(self, m: discord.Message, cfg) -> None:
-        async with get_session() as s:
-            row, gained, before = await cs.add_message_xp(s, m.guild.id, m.author.id)
-            level = row.level
-            rewards = await cs.rewards(s, m.guild.id) if gained and level > before else {}
+        key, now = (m.guild.id, m.author.id), time.monotonic()
+        if now - self._xp_last.get(key, -1e9) < lv.COOLDOWN_S:
+            return  # inside the cooldown: no database work at all
+        self._xp_last[key] = now
+        try:
+            async with get_session() as s:
+                row, gained, before = await cs.add_message_xp(s, m.guild.id, m.author.id)
+                level = row.level
+                rewards = await cs.rewards(s, m.guild.id) if gained and level > before else {}
+        except IntegrityError:
+            return  # two first messages at once; the next one counts
         if not gained or level <= before:
             return
         await self.apply_rewards(m.author, level, rewards, cfg.stack_rewards)
@@ -164,16 +224,24 @@ class Community(commands.Cog):
 
     async def apply_rewards(self, member: discord.Member, level: int, rewards, stack: bool):
         add, remove = lv.reward_changes(level, rewards, [r.id for r in member.roles], stack)
-        roles = {r.id: r for r in member.guild.roles}
+        top = member.guild.me.top_role
+
+        def safe(ids):
+            # Only cosmetic roles below Vixen's own: a reward role that later gained
+            # permissions is skipped rather than handed out for chatting.
+            out = []
+            for i in ids:
+                r = member.guild.get_role(i)
+                if r and r.permissions.value == 0 and r < top and not r.managed:
+                    out.append(r)
+            return out
+
         try:
-            if add:
-                await member.add_roles(
-                    *(roles[i] for i in add if i in roles), reason=f"Level {level}"
-                )
-            if remove:
-                await member.remove_roles(
-                    *(roles[i] for i in remove if i in roles), reason=f"Level {level}"
-                )
+            self.mark_role_change(member)
+            if add and (roles := safe(add)):
+                await member.add_roles(*roles, reason=f"Level {level}")
+            if remove and (roles := safe(remove)):
+                await member.remove_roles(*roles, reason=f"Level {level}")
         except discord.HTTPException:
             log.warning("level_reward_failed", guild_id=member.guild.id, user_id=member.id)
 
@@ -182,6 +250,11 @@ class Community(commands.Cog):
     @commands.Cog.listener()
     async def on_message_delete(self, m: discord.Message):
         if m.guild is None or m.author.bot:
+            return
+        if m.id in self._deleted_by_me:
+            self._deleted_by_me.discard(m.id)
+            return  # already logged as an auto-moderation case
+        if not self.loggable(m.channel):
             return
         await self.modlog(
             m.guild,
@@ -196,6 +269,8 @@ class Community(commands.Cog):
     @commands.Cog.listener()
     async def on_message_edit(self, before: discord.Message, after: discord.Message):
         if after.guild is None or after.author.bot or before.content == after.content:
+            return
+        if not self.loggable(after.channel):
             return
         await self.modlog(
             after.guild,
@@ -216,25 +291,45 @@ class Community(commands.Cog):
     async def on_member_join(self, member: discord.Member):
         g, now = member.guild, datetime.now(UTC)
         cfg = await self.config(g.id)
-        age = (now - member.created_at).total_seconds() / 86400
-        lines = {"Member": f"{member} ({member.id})", "Account age": f"{age:.1f} days"}
-        if am.account_too_new(age, am.AutomodConfig()):
-            lines["Note"] = "New account"
-        await self.modlog(g, cm.log_embed("Member joined", "ok", lines, now))
-        if cfg.automod_enabled and self.raid.on_join(g.id, time.monotonic()):
+        mono = time.monotonic()
+        if cfg.automod_enabled and self.raid.on_join(g.id, mono):
+            self._raid_joins[g.id] = 0
             await self.modlog(
                 g,
                 cm.log_embed(
                     "Possible raid",
                     "bad",
-                    {"What": "Many joins in a short time. Consider pausing invites."},
+                    {
+                        "What": "Many joins in a short time. Welcomes and join logs pause "
+                        "for a minute. Consider pausing invites."
+                    },
                     now,
                 ),
             )
+        if self.raid.active(g.id, mono):
+            self._raid_joins[g.id] = self._raid_joins.get(g.id, 0) + 1
+            return  # during a raid: no welcome, no auto-role, no per-join log
+        if self._raid_joins.get(g.id):
+            count = self._raid_joins.pop(g.id)
+            await self.modlog(
+                g,
+                cm.log_embed(
+                    "Raid window ended",
+                    "warn",
+                    {"Joins while paused": str(count)},
+                    now,
+                ),
+            )
+        age = (now - member.created_at).total_seconds() / 86400
+        lines = {"Member": f"{member} ({member.id})", "Account age": f"{age:.1f} days"}
+        if am.account_too_new(age, am.AutomodConfig()):
+            lines["Note"] = "New account"
+        await self.modlog(g, cm.log_embed("Member joined", "ok", lines, now))
         if cfg.autorole_id:
             role = g.get_role(cfg.autorole_id)
-            if role:
+            if role and role < g.me.top_role:
                 try:
+                    self.mark_role_change(member)
                     await member.add_roles(role, reason="Auto-role on join")
                 except discord.HTTPException:
                     log.warning("autorole_failed", guild_id=g.id)
@@ -258,6 +353,8 @@ class Community(commands.Cog):
 
     @commands.Cog.listener()
     async def on_member_remove(self, member: discord.Member):
+        if self.raid.active(member.guild.id, time.monotonic()):
+            return
         await self.modlog(
             member.guild,
             cm.log_embed(
@@ -271,6 +368,8 @@ class Community(commands.Cog):
         removed = [r.name for r in before.roles if r not in after.roles]
         if not (added or removed):
             return
+        if self._roles_by_me.get((after.guild.id, after.id), 0) > time.monotonic():
+            return  # Vixen's own change (auto-role, level reward)
         await self.modlog(
             after.guild,
             cm.log_embed(
@@ -288,7 +387,10 @@ class Community(commands.Cog):
     # ------------------------------------------------------------------ /setup (owner)
 
     setup_group = app_commands.Group(
-        name="setup", description="Server settings (owner only)", guild_only=True
+        name="setup",
+        description="Server settings (owner only)",
+        guild_only=True,
+        default_permissions=discord.Permissions(manage_guild=True),
     )
 
     async def _save(self, interaction: discord.Interaction, text: str, **values):
@@ -306,6 +408,7 @@ class Community(commands.Cog):
     @app_commands.describe(
         text="Placeholders: {user} {mention} {server} {count}. Leave empty for the default.",
         role="Role given to everyone who joins",
+        clear_role="Stop giving a role on join",
     )
     @owner_only()
     async def setup_welcome(
@@ -314,6 +417,7 @@ class Community(commands.Cog):
         channel: discord.TextChannel,
         text: str | None = None,
         role: discord.Role | None = None,
+        clear_role: bool = False,
     ):
         if text:
             try:
@@ -321,13 +425,18 @@ class Community(commands.Cog):
             except ValueError as e:
                 await interaction.response.send_message(str(e), ephemeral=True)
                 return
-        await self._save(
-            interaction,
-            f"Welcome messages go to {channel.mention}.",
-            welcome_channel_id=channel.id,
-            welcome_text=text,
-            autorole_id=role.id if role else None,
-        )
+        values = {"welcome_channel_id": channel.id, "welcome_text": text}
+        if role or clear_role:
+            if role and (
+                role.managed or role.permissions.value or role >= interaction.guild.me.top_role
+            ):
+                await interaction.response.send_message(
+                    "The join role must be a plain role with no permissions, below Vixen's role.",
+                    ephemeral=True,
+                )
+                return
+            values["autorole_id"] = role.id if role else None
+        await self._save(interaction, f"Welcome messages go to {channel.mention}.", **values)
 
     @setup_group.command(name="automod", description="Turn Vixen's spam and link checks on or off")
     @owner_only()
@@ -387,7 +496,10 @@ class Community(commands.Cog):
     # ------------------------------------------------------------------ automod sync (owner)
 
     automod_group = app_commands.Group(
-        name="automod", description="Discord's own AutoMod rules", guild_only=True
+        name="automod",
+        description="Discord's own AutoMod rules",
+        guild_only=True,
+        default_permissions=discord.Permissions(manage_guild=True),
     )
 
     @automod_group.command(
@@ -428,7 +540,24 @@ class Community(commands.Cog):
     @app_commands.default_permissions(moderate_members=True)
     @app_commands.checks.has_permissions(moderate_members=True)
     async def warn(self, interaction: discord.Interaction, member: discord.Member, reason: str):
-        g = interaction.guild
+        g, actor = interaction.guild, interaction.user
+        problem = None
+        if member.bot:
+            problem = "Bots can't be warned."
+        elif member.id == actor.id:
+            problem = "You can't warn yourself."
+        elif member.id in (g.owner_id, get_settings().owner_user_id):
+            problem = "The owner can't be warned."
+        elif (
+            isinstance(actor, discord.Member)
+            and actor.id != g.owner_id
+            and member.top_role >= actor.top_role
+        ):
+            problem = "You can only warn members below your top role."
+        if problem:
+            await interaction.response.send_message(problem, ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
         no = await self.record_case(g, "warn", member, interaction.user, reason)
         since = datetime.now(UTC) - timedelta(days=30)
         async with get_session() as s:
@@ -445,7 +574,7 @@ class Community(commands.Cog):
             await member.send(f"You were warned in {g.name}: {reason}")
         except discord.HTTPException:
             pass
-        await interaction.response.send_message(
+        await interaction.followup.send(
             f"Case {no}: warned {member.mention}.{note}", ephemeral=True, allowed_mentions=NO_PINGS
         )
 
@@ -555,50 +684,74 @@ class Community(commands.Cog):
     async def open_ticket(self, interaction: discord.Interaction):
         g, user = interaction.guild, interaction.user
         await interaction.response.defer(ephemeral=True, thinking=True)
+        # One handler at a time per member: a double click can't open two tickets.
+        async with self.lock(("ticket-open", g.id, user.id)):
+            try:
+                text = await self._open_ticket(g, user)
+            except Exception:
+                log.exception("ticket_open_failed", guild_id=g.id)
+                text = "Something went wrong opening your ticket. Ask a moderator."
+        await interaction.followup.send(text, ephemeral=True)
+
+    async def _open_ticket(self, g: discord.Guild, user) -> str:
         cfg = await self.config(g.id)
         parent = g.get_channel(cfg.ticket_channel_id) if cfg.ticket_channel_id else None
         if not isinstance(parent, discord.TextChannel):
-            await interaction.followup.send("Tickets aren't set up yet.", ephemeral=True)
-            return
+            return "Tickets aren't set up yet."
+        mine = parent.permissions_for(g.me)
+        if not (mine.create_private_threads and mine.send_messages_in_threads):
+            return "I need Create Private Threads and Send Messages in Threads in that channel."
+        key, now = (g.id, user.id), time.monotonic()
+        wait = TICKET_COOLDOWN_S - (now - self._ticket_last.get(key, -1e9))
+        if wait > 0:
+            return f"You can open another ticket in {int(wait // 60) + 1} minute(s)."
         async with get_session() as s:
             if await cs.open_tickets_for(s, g.id, user.id):
-                await interaction.followup.send("You already have an open ticket.", ephemeral=True)
-                return
+                return "You already have an open ticket."
+            if await cs.count_open_tickets(s, g.id) >= TICKET_MAX_OPEN:
+                return "The staff have too many open tickets right now. Try again later."
             ticket = await cs.open_ticket(s, g.id, user.id, None)
             number = ticket.number
-            try:
-                thread = await parent.create_thread(
-                    name=cm.ticket_name(number, user.name),
-                    type=discord.ChannelType.private_thread,
-                    invitable=False,
-                    reason=f"Ticket {number}",
-                )
-            except discord.HTTPException:
-                await interaction.followup.send(
-                    "I couldn't open a private thread there. Check my permissions.",
-                    ephemeral=True,
-                )
-                raise  # rolls back the ticket row
+            # A failure here raises out of the session, which rolls the ticket row back.
+            thread = await parent.create_thread(
+                name=cm.ticket_name(number, user.name),
+                type=discord.ChannelType.private_thread,
+                invitable=False,
+                reason=f"Ticket {number}",
+            )
             ticket.thread_id = thread.id
+        self._ticket_last[key] = now
         view = discord.ui.View(timeout=None)
         view.add_item(
             discord.ui.Button(
                 label="Close ticket", style=discord.ButtonStyle.danger, custom_id=TICKET_CLOSE_ID
             )
         )
+        # Add people explicitly: a role mention only adds members if the role is mentionable.
+        await thread.add_user(user)
         staff = g.get_role(cfg.ticket_staff_role_id) if cfg.ticket_staff_role_id else None
-        pings = [user.mention] + ([staff.mention] if staff else [])
+        if staff:
+            for m in staff.members[:20]:
+                if not m.bot:
+                    try:
+                        await thread.add_user(m)
+                    except discord.HTTPException:
+                        pass
         await thread.send(
-            f"{' '.join(pings)}\nTicket {number}. Describe what you need; staff will reply here.",
+            f"{user.mention}\nTicket {number}. Describe what you need; staff will reply here.",
             view=view,
-            allowed_mentions=discord.AllowedMentions(users=[user], roles=[staff] if staff else []),
+            allowed_mentions=discord.AllowedMentions(users=[user]),
         )
-        await interaction.followup.send(f"Your ticket is open: {thread.mention}", ephemeral=True)
+        return f"Your ticket is open: {thread.mention}"
 
     async def close_ticket(self, interaction: discord.Interaction):
         thread = interaction.channel
         if not isinstance(thread, discord.Thread):
             return
+        async with self.lock(("ticket-close", thread.id)):
+            await self._close_ticket(interaction, thread)
+
+    async def _close_ticket(self, interaction: discord.Interaction, thread: discord.Thread):
         async with get_session() as s:
             ticket = await cs.ticket_by_thread(s, thread.id)
             if ticket is None or not ticket.open:
@@ -618,7 +771,9 @@ class Community(commands.Cog):
                 return
             await cs.close_ticket(s, ticket, member.id)
             number = ticket.number
-        await interaction.response.send_message(f"Ticket closed by {member.mention}.")
+        await interaction.response.send_message(
+            f"Ticket closed by {member.mention}.", allowed_mentions=NO_PINGS
+        )
         lines = [
             (msg.created_at, str(msg.author), msg.content)
             async for msg in thread.history(limit=500, oldest_first=True)
@@ -635,15 +790,21 @@ class Community(commands.Cog):
             ),
             file=discord.File(data, filename=f"ticket-{number:04d}.txt"),
         )
+        # Locking needs Manage Threads. Without it the thread is only archived, and a
+        # new message reopens the thread but not the ticket (it stays closed in Vixen).
+        can_lock = thread.permissions_for(interaction.guild.me).manage_threads
         try:
-            await thread.edit(archived=True, locked=True)
+            await thread.edit(archived=True, locked=can_lock)
         except discord.HTTPException:
-            await thread.edit(archived=True)
+            log.warning("ticket_archive_failed", thread_id=thread.id)
 
     # ------------------------------------------------------------------ scheduled posts
 
     schedule_group = app_commands.Group(
-        name="schedule", description="Scheduled posts (owner only)", guild_only=True
+        name="schedule",
+        description="Scheduled posts (owner only)",
+        guild_only=True,
+        default_permissions=discord.Permissions(manage_guild=True),
     )
 
     @schedule_group.command(name="add", description="Post text or an embed design later")
@@ -665,6 +826,8 @@ class Community(commands.Cog):
     ):
         try:
             repeat = parse_every(every)
+            if text and has_emoji(text):
+                raise ValueError("no emoji in scheduled posts")
             if design and design not in design_names(cs_design_dir()):
                 raise ValueError(f"no design named {design!r}")
             async with get_session() as s:

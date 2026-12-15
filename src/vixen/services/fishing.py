@@ -50,12 +50,12 @@ class Catch:
 # Order is descending rarity for readability — the picker is order-
 # independent.
 CATCH_TABLE: tuple[Catch, ...] = (
-    Catch(name="Kraken",        emoji="🦑", weight=3,  payout=2000),
-    Catch(name="Shark",         emoji="🦈", weight=5,  payout=500),
-    Catch(name="Pufferfish",    emoji="🐡", weight=12, payout=150),
+    Catch(name="Kraken", emoji="🦑", weight=3, payout=2000),
+    Catch(name="Shark", emoji="🦈", weight=5, payout=500),
+    Catch(name="Pufferfish", emoji="🐡", weight=12, payout=150),
     Catch(name="Tropical fish", emoji="🐠", weight=20, payout=75),
-    Catch(name="Common fish",   emoji="🐟", weight=30, payout=25),
-    Catch(name="Old boot",      emoji="🪨", weight=30, payout=5),
+    Catch(name="Common fish", emoji="🐟", weight=30, payout=25),
+    Catch(name="Old boot", emoji="🪨", weight=30, payout=5),
 )
 
 

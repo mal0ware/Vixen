@@ -60,9 +60,7 @@ async def download_history(
     (network failure, malformed response).
     """
     if timeframe not in TIMEFRAMES:
-        raise ValueError(
-            f"unknown timeframe {timeframe!r}; choices: {sorted(TIMEFRAMES)}"
-        )
+        raise ValueError(f"unknown timeframe {timeframe!r}; choices: {sorted(TIMEFRAMES)}")
 
     period, interval = TIMEFRAMES[timeframe]
 
@@ -73,8 +71,8 @@ async def download_history(
         ticker,
         period=period,
         interval=interval,
-        progress=False,        # no console progress bar
-        auto_adjust=False,     # keep raw OHLC; we'll handle adjusted close ourselves later
+        progress=False,  # no console progress bar
+        auto_adjust=False,  # keep raw OHLC; we'll handle adjusted close ourselves later
     )
 
     # yfinance returns multi-index columns when given multiple tickers. We

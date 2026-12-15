@@ -78,6 +78,8 @@ async def test_tickets(session):
     assert (await cs.ticket_by_thread(session, 777)).id == t1.id
     await cs.close_ticket(session, t1, closed_by=1, now=T0)
     assert [t.number for t in await cs.open_tickets_for(session, G, U)] == [2]
+    assert await cs.count_open_tickets(session, G) == 1
+    assert await cs.count_open_tickets(session, 999) == 0
 
 
 async def test_scheduled_posts_catch_up(session):

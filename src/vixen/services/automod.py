@@ -44,6 +44,7 @@ class AutomodConfig:
         "docs.python.org",
     )
     timeout_minutes: int = 10
+    mute_s: float = 60.0  # delete-everything window after a burst
     raid_joins: int = 8  # joins in `raid_window_s` that trigger an alert
     raid_window_s: float = 30.0
     min_account_age_days: int = 3
@@ -78,6 +79,7 @@ class MessageGuard:
     config: AutomodConfig = field(default_factory=AutomodConfig)
     _times: dict[tuple[int, int], deque] = field(default_factory=lambda: defaultdict(deque))
     _recent: dict[tuple[int, int], deque] = field(default_factory=lambda: defaultdict(deque))
+    _muted_until: dict[tuple[int, int], float] = field(default_factory=dict)
 
     def check(
         self,
@@ -92,6 +94,10 @@ class MessageGuard:
             return ALLOW
         c = self.config
         key = (guild_id, user_id)
+        # After a spam burst, delete everything from that member for a short while.
+        # This matters when Vixen can't time members out (no Moderate Members).
+        if now < self._muted_until.get(key, 0):
+            return Verdict("delete", "still cooling down after spam")
 
         if self.config.block_invites and INVITE_RE.search(content):
             return Verdict("delete", "invite link")
@@ -108,6 +114,7 @@ class MessageGuard:
             times.popleft()
         if len(times) > c.max_messages:
             times.clear()  # one timeout per burst, not one per message
+            self._muted_until[key] = now + c.mute_s
             return Verdict(
                 "delete_timeout", f"more than {c.max_messages} messages in {c.window_s:g}s"
             )
@@ -122,6 +129,19 @@ class MessageGuard:
                 recent.clear()
                 return Verdict("delete", "the same message repeated")
         return ALLOW
+
+    def prune(self, now: float) -> None:
+        """Drop members with no recent activity, so memory doesn't grow forever."""
+        horizon = max(self.config.window_s, self.config.duplicate_window_s)
+        for d in (self._times, self._recent):
+            for key in [
+                k
+                for k, q in d.items()
+                if not q or now - (q[-1][0] if isinstance(q[-1], tuple) else q[-1]) > horizon
+            ]:
+                del d[key]
+        for key in [k for k, t in self._muted_until.items() if t <= now]:
+            del self._muted_until[key]
 
     def forget(self, guild_id: int, user_id: int) -> None:
         self._times.pop((guild_id, user_id), None)
@@ -147,6 +167,10 @@ class RaidGuard:
             return True
         return False
 
+    def active(self, guild_id: int, now: float) -> bool:
+        """True while a raid alert is in effect; joins are then summarised, not welcomed."""
+        return now < self._alerted_until.get(guild_id, 0)
+
 
 def account_too_new(account_age_days: float, config: AutomodConfig) -> bool:
     return account_age_days < config.min_account_age_days
@@ -164,7 +188,7 @@ def native_rules(config: AutomodConfig, exempt_role_ids: list[int], alert_channe
     common = {
         "event_type": 1,  # MESSAGE_SEND
         "enabled": True,
-        "exempt_roles": [str(r) for r in exempt_role_ids],
+        "exempt_roles": [str(r) for r in exempt_role_ids][:20],  # Discord allows 20
         "actions": actions,
     }
     rules = [

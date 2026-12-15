@@ -221,6 +221,17 @@ async def open_tickets_for(session: AsyncSession, guild_id: int, opener_id: int)
     return list(rows)
 
 
+async def count_open_tickets(session: AsyncSession, guild_id: int) -> int:
+    return (
+        await session.scalar(
+            select(func.count())
+            .select_from(Ticket)
+            .where(Ticket.guild_id == guild_id, Ticket.open.is_(True))
+        )
+        or 0
+    )
+
+
 async def ticket_by_thread(session: AsyncSession, thread_id: int) -> Ticket | None:
     return await session.scalar(select(Ticket).where(Ticket.thread_id == thread_id))
 
@@ -278,9 +289,10 @@ async def due_posts(
     now = _now(now)
     rows = list(
         await session.scalars(
-            select(ScheduledPost).where(
-                ScheduledPost.enabled.is_(True), ScheduledPost.due_at <= now
-            )
+            select(ScheduledPost)
+            .where(ScheduledPost.enabled.is_(True), ScheduledPost.due_at <= now)
+            # Two Vixen processes (say, during a restart) never take the same post.
+            .with_for_update(skip_locked=True)
         )
     )
     out = []

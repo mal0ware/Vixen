@@ -57,5 +57,5 @@ def parse_every(text: str) -> timedelta | None:
         raise ValueError("the interval must be positive")
     delta = timedelta(**{units[text[-1]]: n})
     if delta < timedelta(minutes=10):
-        raise ValueError("repeat at most every 10 minutes")
+        raise ValueError("the shortest repeat is 10 minutes")
     return delta

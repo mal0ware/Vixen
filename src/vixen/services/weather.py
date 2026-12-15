@@ -68,8 +68,8 @@ class Place:
     population, etc.) but we only show name + region + country."""
 
     name: str
-    region: str | None        # e.g. "Massachusetts"
-    country: str | None       # e.g. "United States"
+    region: str | None  # e.g. "Massachusetts"
+    country: str | None  # e.g. "United States"
     latitude: float
     longitude: float
 
@@ -201,19 +201,23 @@ async def get_weather(
     params = {
         "latitude": latitude,
         "longitude": longitude,
-        "current": ",".join([
-            "temperature_2m",
-            "apparent_temperature",
-            "relative_humidity_2m",
-            "weather_code",
-            "wind_speed_10m",
-            "is_day",
-        ]),
-        "daily": ",".join([
-            "weather_code",
-            "temperature_2m_max",
-            "temperature_2m_min",
-        ]),
+        "current": ",".join(
+            [
+                "temperature_2m",
+                "apparent_temperature",
+                "relative_humidity_2m",
+                "weather_code",
+                "wind_speed_10m",
+                "is_day",
+            ]
+        ),
+        "daily": ",".join(
+            [
+                "weather_code",
+                "temperature_2m_max",
+                "temperature_2m_min",
+            ]
+        ),
         "timezone": "auto",
         "forecast_days": days,
         "wind_speed_unit": "kmh",

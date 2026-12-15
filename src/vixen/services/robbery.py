@@ -150,9 +150,7 @@ async def do_rob(
     # we skip the DB write and report the no-op penalty.
     penalty = max(0, int(thief.cash * FAILURE_PENALTY_PCT))
     if penalty > 0:
-        new_thief = await change_cash(
-            session, thief_id, -penalty, reason="rob_failure_penalty"
-        )
+        new_thief = await change_cash(session, thief_id, -penalty, reason="rob_failure_penalty")
     else:
         new_thief = thief.cash
 

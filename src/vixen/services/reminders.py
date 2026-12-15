@@ -90,26 +90,26 @@ async def create(
     return reminder
 
 
-async def list_for_user(
-    session: AsyncSession, user_id: int
-) -> list[Reminder]:
+async def list_for_user(session: AsyncSession, user_id: int) -> list[Reminder]:
     """Return the user's unfired reminders, soonest first."""
     rows = (
-        await session.execute(
-            select(Reminder)
-            .where(
-                Reminder.user_discord_id == user_id,
-                Reminder.fired.is_(False),
+        (
+            await session.execute(
+                select(Reminder)
+                .where(
+                    Reminder.user_discord_id == user_id,
+                    Reminder.fired.is_(False),
+                )
+                .order_by(Reminder.due_at)
             )
-            .order_by(Reminder.due_at)
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     return list(rows)
 
 
-async def cancel(
-    session: AsyncSession, reminder_id: int, user_id: int
-) -> bool:
+async def cancel(session: AsyncSession, reminder_id: int, user_id: int) -> bool:
     """Delete a reminder. Returns True if a row was actually removed.
 
     Scopes by both id AND user_id so users can't cancel each other's
@@ -124,9 +124,7 @@ async def cancel(
     return (result.rowcount or 0) > 0
 
 
-async def due(
-    session: AsyncSession, now: datetime | None = None
-) -> list[Reminder]:
+async def due(session: AsyncSession, now: datetime | None = None) -> list[Reminder]:
     """Return all unfired reminders whose due_at has passed.
 
     Uses the composite index (due_at, fired) so this scales fine as the
@@ -134,15 +132,19 @@ async def due(
     """
     when = now or datetime.now(UTC)
     rows = (
-        await session.execute(
-            select(Reminder)
-            .where(
-                Reminder.fired.is_(False),
-                Reminder.due_at <= when,
+        (
+            await session.execute(
+                select(Reminder)
+                .where(
+                    Reminder.fired.is_(False),
+                    Reminder.due_at <= when,
+                )
+                .order_by(Reminder.due_at)
             )
-            .order_by(Reminder.due_at)
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     return list(rows)
 
 

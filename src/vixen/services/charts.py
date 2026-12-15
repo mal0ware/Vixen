@@ -38,15 +38,15 @@ import pandas as pd
 
 
 # Discord-flavored dark palette. Tweak these to retheme everything at once.
-_BG = "#2b2d31"          # matches Discord embed background
-_FG = "#dcddde"          # primary text
-_GRID = "#3f4248"        # subtle gridlines
-_PRICE = "#5865f2"       # Discord blurple
-_MA20 = "#fee75c"        # yellow
-_MA50 = "#eb459e"        # pink
+_BG = "#2b2d31"  # matches Discord embed background
+_FG = "#dcddde"  # primary text
+_GRID = "#3f4248"  # subtle gridlines
+_PRICE = "#5865f2"  # Discord blurple
+_MA20 = "#fee75c"  # yellow
+_MA50 = "#eb459e"  # pink
 _RSI_LINE = "#5865f2"
 _RSI_OVERBOUGHT = "#ed4245"  # red
-_RSI_OVERSOLD = "#3ba55c"    # green
+_RSI_OVERSOLD = "#3ba55c"  # green
 _VOL_UP = "#3ba55c"
 _VOL_DOWN = "#ed4245"
 
@@ -150,7 +150,8 @@ def render_price_with_rsi(
     RSI is the supporting indicator).
     """
     fig, (ax_price, ax_rsi) = plt.subplots(
-        2, 1,
+        2,
+        1,
         figsize=(10, 7),
         sharex=True,
         gridspec_kw={"height_ratios": [3, 1]},
@@ -191,7 +192,8 @@ def render_price_with_macd(
     coloured green when MACD is above signal (bullish) and red when below.
     """
     fig, (ax_price, ax_macd) = plt.subplots(
-        2, 1,
+        2,
+        1,
         figsize=(10, 7),
         sharex=True,
         gridspec_kw={"height_ratios": [3, 1.4]},
@@ -207,9 +209,7 @@ def render_price_with_macd(
 
     # Bottom pane — MACD line, signal line, and histogram bars.
     ax_macd.plot(data.index, data["MACD"], label="MACD", color=_MA20, linewidth=1.2)
-    ax_macd.plot(
-        data.index, data["MACD_SIGNAL"], label="Signal", color=_MA50, linewidth=1.0
-    )
+    ax_macd.plot(data.index, data["MACD_SIGNAL"], label="Signal", color=_MA50, linewidth=1.0)
     # Histogram colours: bullish bars green, bearish red. Bars are wide so
     # they're visible against the line plots.
     hist = data["MACD_HIST"]
@@ -243,9 +243,7 @@ def render_price_with_bollinger(
     ax.plot(data.index, data["BB_LOWER"], label="Lower", color=_MA20, linewidth=1)
 
     # Shade the band so the width is visible at a glance.
-    ax.fill_between(
-        data.index, data["BB_LOWER"], data["BB_UPPER"], color=_MA20, alpha=0.10
-    )
+    ax.fill_between(data.index, data["BB_LOWER"], data["BB_UPPER"], color=_MA20, alpha=0.10)
 
     ax.set_title(f"{ticker.upper()} — {timeframe} (Bollinger)")
     ax.set_ylabel("Price")

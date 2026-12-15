@@ -17,15 +17,11 @@ from .economy import get_or_create_user
 
 async def all_scores(session: AsyncSession) -> list[SnipeScore]:
     """Every score row, sorted by points descending. Used by paginated views."""
-    result = await session.execute(
-        select(SnipeScore).order_by(desc(SnipeScore.points))
-    )
+    result = await session.execute(select(SnipeScore).order_by(desc(SnipeScore.points)))
     return list(result.scalars().all())
 
 
-async def get_score(
-    session: AsyncSession, user_id: int
-) -> SnipeScore | None:
+async def get_score(session: AsyncSession, user_id: int) -> SnipeScore | None:
     """Return one user's score row, or None if they're not on the board."""
     return await session.get(SnipeScore, user_id)
 

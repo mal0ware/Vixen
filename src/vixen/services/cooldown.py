@@ -99,6 +99,4 @@ async def try_acquire(user_id: int, bucket: str) -> float:
 async def clear(user_id: int, bucket: str) -> None:
     """Drop both lock and counter for a (user, bucket). Tests + admin reset."""
     client = get_redis()
-    await client.delete(
-        _lock_key(user_id, bucket), _count_key(user_id, bucket)
-    )
+    await client.delete(_lock_key(user_id, bucket), _count_key(user_id, bucket))

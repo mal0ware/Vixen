@@ -158,3 +158,18 @@ def test_author_name_override_and_missing_files(tmp_path):
 def test_missing_export_is_an_error(tmp_path):
     assert load(tmp_path / "x.db", tmp_path / "nope.zip") == 2
     assert not (tmp_path / "x.db").exists()
+
+
+def test_corrupt_zip_member_is_skipped_not_fatal(tmp_path):
+    """A damaged file inside the package is skipped; the rest still loads."""
+    zpath = make_zip(tmp_path / "package.zip")
+    with zipfile.ZipFile(zpath) as z:
+        info = next(i for i in z.infolist() if i.filename.endswith("messages.json"))
+    data = bytearray(zpath.read_bytes())
+    start = info.header_offset + 30 + len(info.filename.encode()) + len(info.extra)
+    for i in range(start, start + min(info.compress_size, 40)):
+        data[i] ^= 0xFF
+    zpath.write_bytes(bytes(data))
+    whole = loader.load_export(FIXTURE)
+    damaged = loader.load_export(zpath)  # must not raise
+    assert 0 < len(damaged.rows) < len(whole.rows)

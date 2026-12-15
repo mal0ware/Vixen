@@ -77,9 +77,7 @@ async def get_prefix(session: AsyncSession, guild_id: int) -> str:
 # --------------------------------------------------------------------------- #
 
 
-async def set_prefix(
-    session: AsyncSession, guild_id: int, prefix: str
-) -> None:
+async def set_prefix(session: AsyncSession, guild_id: int, prefix: str) -> None:
     """Upsert the guild's prefix and write through to the cache.
 
     Raises:

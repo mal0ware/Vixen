@@ -63,6 +63,7 @@ async def enter(
     """
     if count <= 0:
         from .economy import InvalidAmountError
+
         raise InvalidAmountError(f"count must be positive, got {count}")
 
     # Burn the tickets from inventory first. If they don't have them,
@@ -107,11 +108,7 @@ async def draw(
     """
     rng = rng or random
 
-    rows = (
-        await session.execute(
-            select(LotteryEntry.user_discord_id, LotteryEntry.tickets)
-        )
-    ).all()
+    rows = (await session.execute(select(LotteryEntry.user_discord_id, LotteryEntry.tickets))).all()
     if not rows:
         raise NoEntriesError("nobody is in the current draw")
 

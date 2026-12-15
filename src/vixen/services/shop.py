@@ -39,9 +39,7 @@ class InsufficientItemsError(EconomyError):
         self.item_key = item_key
         self.have = have
         self.need = need
-        super().__init__(
-            f"insufficient {item_key}: have {have}, need {need}"
-        )
+        super().__init__(f"insufficient {item_key}: have {have}, need {need}")
 
 
 # --------------------------------------------------------------------------- #
@@ -49,9 +47,7 @@ class InsufficientItemsError(EconomyError):
 # --------------------------------------------------------------------------- #
 
 
-async def _get_row(
-    session: AsyncSession, discord_id: int, item_key: str
-) -> InventoryItem | None:
+async def _get_row(session: AsyncSession, discord_id: int, item_key: str) -> InventoryItem | None:
     return await session.scalar(
         select(InventoryItem).where(
             InventoryItem.user_discord_id == discord_id,
@@ -80,9 +76,7 @@ async def add_item(
 
     row = await _get_row(session, discord_id, item_key)
     if row is None:
-        row = InventoryItem(
-            user_discord_id=discord_id, item_key=item_key, quantity=qty
-        )
+        row = InventoryItem(user_discord_id=discord_id, item_key=item_key, quantity=qty)
         session.add(row)
     else:
         row.quantity += qty
@@ -148,15 +142,19 @@ async def list_inventory(
     them, but a hand-edited DB row could still have one.
     """
     rows = (
-        await session.execute(
-            select(InventoryItem)
-            .where(
-                InventoryItem.user_discord_id == discord_id,
-                InventoryItem.quantity > 0,
+        (
+            await session.execute(
+                select(InventoryItem)
+                .where(
+                    InventoryItem.user_discord_id == discord_id,
+                    InventoryItem.quantity > 0,
+                )
+                .order_by(InventoryItem.item_key)
             )
-            .order_by(InventoryItem.item_key)
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     return [(r.item_key, r.quantity) for r in rows]
 
 
@@ -191,9 +189,7 @@ async def buy_item(
     # Debit first so InsufficientFundsError short-circuits before we touch
     # inventory. If add_item somehow fails afterwards, the caller's
     # session ctx rolls the debit back too.
-    new_balance = await change_cash(
-        session, discord_id, -cost, reason=f"shop_buy:{item_key}"
-    )
+    new_balance = await change_cash(session, discord_id, -cost, reason=f"shop_buy:{item_key}")
     new_qty = await add_item(session, discord_id, item_key, qty)
     return cost, new_balance, new_qty
 
@@ -225,7 +221,5 @@ async def sell_item(
     # so change_cash won't trip its delta=0 guard.
     new_qty = await remove_item(session, discord_id, item_key, qty)
     payout = item.sell_price * qty
-    new_balance = await change_cash(
-        session, discord_id, payout, reason=f"shop_sell:{item_key}"
-    )
+    new_balance = await change_cash(session, discord_id, payout, reason=f"shop_sell:{item_key}")
     return payout, new_balance, new_qty
