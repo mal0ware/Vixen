@@ -15,6 +15,7 @@ turns the bridge off and on without a restart.
 Claude never sees the bot token. It gets a text snapshot of the server and
 returns JSON that matches PLAN_SCHEMA; Vixen alone talks to Discord.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -35,12 +36,12 @@ log = get_logger(__name__)
 
 ACTIONS = {
     "create_category": ["name"],
-    "create_text_channel": ["name"],          # optional: category, topic, private_to_roles
-    "create_voice_channel": ["name"],         # optional: category
-    "edit_channel": ["channel"],              # optional: name, topic, category, position
+    "create_text_channel": ["name"],  # optional: category, topic, private_to_roles
+    "create_voice_channel": ["name"],  # optional: category
+    "edit_channel": ["channel"],  # optional: name, topic, category, position
     "delete_channel": ["channel"],
-    "create_role": ["name"],                  # optional: color, hoist, mentionable, permissions
-    "edit_role": ["role"],                    # optional: name, color, hoist, mentionable, permissions
+    "create_role": ["name"],  # optional: color, hoist, mentionable, permissions
+    "edit_role": ["role"],  # optional: name, color, hoist, mentionable, permissions
     "delete_role": ["role"],
     "set_channel_permissions": ["channel", "target"],  # optional: allow, deny (permission names)
     "add_member_role": ["member", "role"],
@@ -79,7 +80,7 @@ Current state:
 {snapshot}
 """
 
-EMOJI = re.compile("[\U0001F000-\U0001FAFF☀-➿️‍]")
+EMOJI = re.compile("[\U0001f000-\U0001faff☀-➿️‍]")
 
 
 @dataclass
@@ -94,7 +95,9 @@ def guild_snapshot(g: discord.Guild) -> str:
     lines = [f"Server: {g.name} (members: {g.member_count})", "Roles (top first):"]
     for r in sorted(g.roles, key=lambda r: -r.position):
         perms = [p for p, v in r.permissions if v]
-        lines.append(f"  - {r.name} color={r.color} hoist={r.hoist} perms={','.join(perms) or 'none'}")
+        lines.append(
+            f"  - {r.name} color={r.color} hoist={r.hoist} perms={','.join(perms) or 'none'}"
+        )
     lines.append("Channels:")
     for cat, chans in g.by_category():
         lines.append(f"  [{cat.name if cat else 'no category'}]")
@@ -119,7 +122,9 @@ class ApproveView(discord.ui.View):
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.cog.owner_id:
-            await interaction.response.send_message("Only the owner can approve this.", ephemeral=True)
+            await interaction.response.send_message(
+                "Only the owner can approve this.", ephemeral=True
+            )
             return False
         return True
 
@@ -129,7 +134,9 @@ class ApproveView(discord.ui.View):
             await interaction.response.send_message("Already handled.", ephemeral=True)
             return
         self.pending.done = True
-        await interaction.response.edit_message(content=interaction.message.content + "\n\nApplying...", view=None)
+        await interaction.response.edit_message(
+            content=interaction.message.content + "\n\nApplying...", view=None
+        )
         results = await self.cog.apply(self.pending)
         text = "\n".join(results)[:1900]
         await interaction.followup.send(f"Done:\n{text}")
@@ -137,7 +144,9 @@ class ApproveView(discord.ui.View):
     @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
     async def cancel(self, interaction: discord.Interaction, _: discord.ui.Button):
         self.pending.done = True
-        await interaction.response.edit_message(content=interaction.message.content + "\n\nCancelled.", view=None)
+        await interaction.response.edit_message(
+            content=interaction.message.content + "\n\nCancelled.", view=None
+        )
 
 
 class ClaudeBridge(commands.Cog):
@@ -148,9 +157,11 @@ class ClaudeBridge(commands.Cog):
         managed = os.environ.get("CLAUDE_MANAGED_GUILDS", "")
         self.managed = {int(x) for x in managed.replace(" ", "").split(",") if x}
         self.enabled = os.environ.get("CLAUDE_BRIDGE", "on").lower() != "off"
-        self.workdir = os.environ.get("CLAUDE_WORKDIR") or str(Path.home() / "Github Stuff" / "alexandria")
+        self.workdir = os.environ.get("CLAUDE_WORKDIR") or str(
+            Path.home() / "Github Stuff" / "alexandria"
+        )
         self.claude = shutil.which("claude") or "claude"
-        self.sessions: dict[int, str] = {}   # DM/channel id -> Claude session id
+        self.sessions: dict[int, str] = {}  # DM/channel id -> Claude session id
         self.lock = asyncio.Lock()
 
     # ------------------------------------------------------------------ routing
@@ -185,7 +196,7 @@ class ClaudeBridge(commands.Cog):
         async with m.channel.typing():
             try:
                 out = await self.ask_claude(m, text)
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 log.exception("claude_call_failed")
                 await m.reply(f"Claude call failed: {type(e).__name__}: {str(e)[:300]}")
                 return
@@ -193,7 +204,9 @@ class ClaudeBridge(commands.Cog):
 
     async def chat_only(self, m: discord.Message):
         # Placeholder for a future chat model. No tools, no commands, no changes.
-        await m.reply("Hey. I only take requests from my owner, but I'm around.", mention_author=False)
+        await m.reply(
+            "Hey. I only take requests from my owner, but I'm around.", mention_author=False
+        )
 
     # ------------------------------------------------------------------ claude
 
@@ -207,20 +220,33 @@ class ClaudeBridge(commands.Cog):
         snapshot = "\n\n".join(guild_snapshot(g) for g in guilds) or "(no server context)"
         managed = ", ".join(g.name for g in self.bot.guilds if g.id in self.managed) or "none"
         system = SYSTEM.format(ops=", ".join(ACTIONS), managed=managed, snapshot=snapshot)
-        cmd = [self.claude, "-p", text, "--output-format", "json",
-               "--append-system-prompt", system,
-               "--json-schema", json.dumps(PLAN_SCHEMA),
-               "--tools", "Read,Grep,Glob,WebSearch,WebFetch",
-               "--permission-mode", "dontAsk",
-               # Without these the user's MCP servers and skills overflow the context window.
-               "--strict-mcp-config", "--disable-slash-commands"]
+        cmd = [
+            self.claude,
+            "-p",
+            text,
+            "--output-format",
+            "json",
+            "--append-system-prompt",
+            system,
+            "--json-schema",
+            json.dumps(PLAN_SCHEMA),
+            "--tools",
+            "Read,Grep,Glob,WebSearch,WebFetch",
+            "--permission-mode",
+            "dontAsk",
+            # Without these the user's MCP servers and skills overflow the context window.
+            "--strict-mcp-config",
+            "--disable-slash-commands",
+        ]
         sid = self.sessions.get(m.channel.id)
         if sid:
             cmd += ["--resume", sid]
         async with self.lock:
             proc = await asyncio.create_subprocess_exec(
-                *cmd, cwd=self.workdir,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                *cmd,
+                cwd=self.workdir,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
                 env={k: v for k, v in os.environ.items() if k != "DISCORD_TOKEN"},
             )
             out, err = await asyncio.wait_for(proc.communicate(), timeout=600)
@@ -239,26 +265,34 @@ class ClaudeBridge(commands.Cog):
 
     async def deliver(self, m: discord.Message, plan: dict):
         reply = (plan.get("reply") or "").strip() or "(no reply)"
-        actions = [a for a in plan.get("actions") or [] if isinstance(a, dict) and a.get("op") in ACTIONS]
+        actions = [
+            a for a in plan.get("actions") or [] if isinstance(a, dict) and a.get("op") in ACTIONS
+        ]
         if not actions:
             await m.reply(reply[:1990], mention_author=False)
             return
         guild = self.resolve_guild(m, plan.get("guild"))
         if guild is None or guild.id not in self.managed:
             name = guild.name if guild else plan.get("guild")
-            await m.reply(f"{reply[:1500]}\n\nI can't change {name!r}: it isn't on the managed list.",
-                          mention_author=False)
+            await m.reply(
+                f"{reply[:1500]}\n\nI can't change {name!r}: it isn't on the managed list.",
+                mention_author=False,
+            )
             return
         bad = [a for a in actions if any(EMOJI.search(str(v)) for v in a.values())]
         if bad:
-            await m.reply(f"{reply[:1500]}\n\nRefused: the plan has emoji in {len(bad)} step(s).",
-                          mention_author=False)
+            await m.reply(
+                f"{reply[:1500]}\n\nRefused: the plan has emoji in {len(bad)} step(s).",
+                mention_author=False,
+            )
             return
         steps = "\n".join(f"{i}. {self.describe(a)}" for i, a in enumerate(actions, 1))
         body = f"{reply[:900]}\n\nPlan for {guild.name} ({len(actions)} steps):\n{steps}"
         if len(body) > 1950:
             body = body[:1900] + "\n... (more steps)"
-        await m.reply(body, view=ApproveView(self, Pending(guild.id, actions)), mention_author=False)
+        await m.reply(
+            body, view=ApproveView(self, Pending(guild.id, actions)), mention_author=False
+        )
 
     def resolve_guild(self, m: discord.Message, name: str | None) -> discord.Guild | None:
         if m.guild:
@@ -289,7 +323,7 @@ class ClaudeBridge(commands.Cog):
                     raise ValueError(f"missing {', '.join(missing)}")
                 await getattr(self, "op_" + a["op"])(g, a)
                 out.append(f"{i}. ok: {self.describe(a)}")
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 out.append(f"{i}. FAILED {a['op']}: {type(e).__name__}: {e}")
             log.info("claude_action", guild_id=g.id, op=a["op"], ok=out[-1].split(":")[0])
         return out
@@ -334,12 +368,18 @@ class ClaudeBridge(commands.Cog):
             ow[g.default_role] = discord.PermissionOverwrite(view_channel=False)
             for r in a["private_to_roles"]:
                 ow[self.role(g, r)] = discord.PermissionOverwrite(view_channel=True)
-        await g.create_text_channel(a["name"], category=self.category(g, a.get("category")),
-                                    topic=a.get("topic"), overwrites=ow, reason="Approved Claude plan")
+        await g.create_text_channel(
+            a["name"],
+            category=self.category(g, a.get("category")),
+            topic=a.get("topic"),
+            overwrites=ow,
+            reason="Approved Claude plan",
+        )
 
     async def op_create_voice_channel(self, g, a):
-        await g.create_voice_channel(a["name"], category=self.category(g, a.get("category")),
-                                     reason="Approved Claude plan")
+        await g.create_voice_channel(
+            a["name"], category=self.category(g, a.get("category")), reason="Approved Claude plan"
+        )
 
     async def op_edit_channel(self, g, a):
         c = self.chan(g, a["channel"])
@@ -386,10 +426,14 @@ class ClaudeBridge(commands.Cog):
         await c.set_permissions(t, overwrite=ow, reason="Approved Claude plan")
 
     async def op_add_member_role(self, g, a):
-        await (await self.member(g, a["member"])).add_roles(self.role(g, a["role"]), reason="Approved Claude plan")
+        await (await self.member(g, a["member"])).add_roles(
+            self.role(g, a["role"]), reason="Approved Claude plan"
+        )
 
     async def op_remove_member_role(self, g, a):
-        await (await self.member(g, a["member"])).remove_roles(self.role(g, a["role"]), reason="Approved Claude plan")
+        await (await self.member(g, a["member"])).remove_roles(
+            self.role(g, a["role"]), reason="Approved Claude plan"
+        )
 
     async def op_send_message(self, g, a):
         await self.chan(g, a["channel"]).send(a["content"][:2000])

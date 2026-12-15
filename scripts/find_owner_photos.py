@@ -17,6 +17,7 @@ Needs the Message Content intent turned on for the bot in the Developer
 Portal. Without it, Discord returns other people's messages with no
 attachments, and the scan finds nothing.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -55,8 +56,8 @@ async def save_with_retry(a: discord.Attachment, dest: Path, tries: int = 4) -> 
         try:
             await a.save(dest)
             return True
-        except (aiohttp.ClientError, asyncio.TimeoutError, discord.HTTPException):
-            dest.unlink(missing_ok=True)
+        except (TimeoutError, aiohttp.ClientError, discord.HTTPException):
+            dest.unlink(missing_ok=True)  # noqa: ASYNC240
             await asyncio.sleep(2 * (n + 1))
     return False
 
@@ -65,8 +66,8 @@ def safe(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", name)[:60]
 
 
-MESSAGE_TYPES = {0, 2, 5, 10, 11, 12, 13}   # text, voice, news, threads, stage
-THREAD_PARENTS = {0, 5, 15, 16}              # text, news, forum, media
+MESSAGE_TYPES = {0, 2, 5, 10, 11, 12, 13}  # text, voice, news, threads, stage
+THREAD_PARENTS = {0, 5, 15, 16}  # text, news, forum, media
 
 
 class Chan:
@@ -133,7 +134,7 @@ async def run(args: argparse.Namespace) -> None:
         print(f"Server: {guild.name}  |  looking for images posted by user {user_id}")
 
         out = Path(args.out)
-        out.mkdir(parents=True, exist_ok=True)
+        out.mkdir(parents=True, exist_ok=True)  # noqa: ASYNC240
         rows, owner_msgs, skipped, failed = [], 0, [], []
         for ch in await readable_channels(client, guild):
             found_here = 0
@@ -152,12 +153,19 @@ async def run(args: argparse.Namespace) -> None:
                         if not dest.exists() and not await save_with_retry(a, dest):
                             failed.append(msg.jump_url)
                             continue
-                        rows.append({
-                            "file": name, "posted_utc": msg.created_at.isoformat(),
-                            "channel": ch.name, "original_name": a.filename,
-                            "width": a.width, "height": a.height, "bytes": a.size,
-                            "caption": (msg.content or "")[:200], "link": msg.jump_url,
-                        })
+                        rows.append(
+                            {
+                                "file": name,
+                                "posted_utc": msg.created_at.isoformat(),
+                                "channel": ch.name,
+                                "original_name": a.filename,
+                                "width": a.width,
+                                "height": a.height,
+                                "bytes": a.size,
+                                "caption": (msg.content or "")[:200],
+                                "link": msg.jump_url,
+                            }
+                        )
                         found_here += 1
             except (discord.Forbidden, discord.NotFound):
                 skipped.append(ch.name)
@@ -165,9 +173,21 @@ async def run(args: argparse.Namespace) -> None:
             if found_here:
                 print(f"  #{ch.name}: {found_here} image(s)")
 
-        with open(out / "index.csv", "w", newline="", encoding="utf-8") as f:
-            w = csv.DictWriter(f, fieldnames=["file", "posted_utc", "channel", "original_name",
-                                              "width", "height", "bytes", "caption", "link"])
+        with open(out / "index.csv", "w", newline="", encoding="utf-8") as f:  # noqa: ASYNC230
+            w = csv.DictWriter(
+                f,
+                fieldnames=[
+                    "file",
+                    "posted_utc",
+                    "channel",
+                    "original_name",
+                    "width",
+                    "height",
+                    "bytes",
+                    "caption",
+                    "link",
+                ],
+            )
             w.writeheader()
             w.writerows(rows)
         print(f"Messages by that user: {owner_msgs}  |  images saved: {len(rows)}  ->  {out}")
@@ -178,14 +198,18 @@ async def run(args: argparse.Namespace) -> None:
             for link in failed:
                 print("  " + link)
         if owner_msgs and not rows:
-            print("Messages were found but none had images. If you know you posted some, "
-                  "check that the Message Content intent is on for this bot.")
+            print(
+                "Messages were found but none had images. If you know you posted some, "
+                "check that the Message Content intent is on for this bot."
+            )
     finally:
         await client.close()
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     p.add_argument("--guild", required=True, help="part of the server name")
     p.add_argument("--out", required=True, help="folder to save images in (keep it out of git)")
     p.add_argument("--user-id", type=int, default=0, help="whose images; default the server owner")
