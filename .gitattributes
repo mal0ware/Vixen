@@ -1,2 +1,6 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+# Run on Linux servers: always LF, even when edited on Windows.
+*.sh text eol=lf
+*.service text eol=lf
+Dockerfile text eol=lf
