@@ -31,9 +31,14 @@ COPY pyproject.toml ./
 COPY src ./src
 COPY alembic.ini ./
 COPY alembic ./alembic
+# The bot loads cogs from <repo>/cogs and embed designs from <repo>/data, found
+# relative to src/vixen/bot.py. An editable install keeps that layout intact; a
+# plain `pip install .` would put the code in site-packages, away from cogs/.
+COPY cogs ./cogs
+COPY data ./data
 
 RUN pip install --upgrade pip wheel \
-    && pip install .
+    && pip install -e .
 
 # Non-root.
 RUN useradd -u 1000 -m vixen \

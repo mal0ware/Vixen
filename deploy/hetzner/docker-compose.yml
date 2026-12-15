@@ -1,0 +1,67 @@
+# Vixen on a single small VPS (Hetzner Cloud or similar). Not deployed yet.
+# See deploy/hetzner/README.md. Run from the repo root on the server:
+#   docker compose -f deploy/hetzner/docker-compose.yml up -d --build
+#
+# Nothing here publishes a port: Postgres and Redis are reachable only on the
+# compose network, and Vixen only makes outgoing connections to Discord.
+
+name: vixen
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    env_file: /etc/vixen/db.env          # POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  migrate:
+    build: ../..
+    env_file: /etc/vixen/vixen.env
+    entrypoint: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  vixen:
+    build: ../..
+    restart: unless-stopped
+    env_file: /etc/vixen/vixen.env       # DISCORD_TOKEN and friends; mode 600, never in git
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    read_only: true
+    tmpfs: [/tmp]
+    environment:
+      MPLCONFIGDIR: /tmp      # chart rendering needs a writable cache dir
+      HOME: /tmp
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    mem_limit: 512m
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "5"}
+
+volumes:
+  pg_data:
+  redis_data:

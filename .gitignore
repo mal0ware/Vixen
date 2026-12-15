@@ -45,3 +45,6 @@ Thumbs.db
 
 # --- Node (legacy JS archive) ---
 node_modules/
+
+# Local run logs and pid (scripts/start_local.ps1)
+logs/

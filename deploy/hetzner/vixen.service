@@ -1,0 +1,19 @@
+# systemd unit: starts the compose stack at boot and stops it cleanly.
+# Install: sudo cp deploy/hetzner/vixen.service /etc/systemd/system/ && sudo systemctl enable --now vixen
+[Unit]
+Description=Vixen Discord bot (docker compose)
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=vixen
+WorkingDirectory=/opt/vixen
+ExecStart=/usr/bin/docker compose -f deploy/hetzner/docker-compose.yml up -d --build --remove-orphans
+ExecStop=/usr/bin/docker compose -f deploy/hetzner/docker-compose.yml down
+TimeoutStartSec=600
+
+[Install]
+WantedBy=multi-user.target
