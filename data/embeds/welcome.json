@@ -1,0 +1,12 @@
+{
+  "title": "Welcome to MΛL's server",
+  "description": "A community for people who build things: software, AI tools, hardware and art.\n\nRead the rules, introduce yourself, then find the channels that match what you work on.",
+  "color": "#58A6FF",
+  "fields": [
+    {"name": "Start here", "value": "#rules, then #introductions", "inline": true},
+    {"name": "Talk", "value": "#general and #off-topic", "inline": true},
+    {"name": "Get help", "value": "#help-desk. Say what you tried and paste the error.", "inline": false},
+    {"name": "Share work", "value": "#show-your-work. Feedback is welcome.", "inline": false}
+  ],
+  "footer": "Pick a name colour in #roles-and-access."
+}

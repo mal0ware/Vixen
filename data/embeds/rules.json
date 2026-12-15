@@ -1,0 +1,15 @@
+{
+  "title": "Server rules",
+  "description": "Breaking a rule can mean a warning, a timeout or a ban, depending on how serious it is. Staff decisions are final; raise a disagreement with a staff member in DMs.",
+  "color": "#F47067",
+  "fields": [
+    {"name": "1. Be respectful", "value": "No harassment, hate speech or personal attacks."},
+    {"name": "2. Stay on topic", "value": "Use the channel that fits the conversation."},
+    {"name": "3. No spam or ads", "value": "Self-promotion only in #show-your-work, and only your own work."},
+    {"name": "4. No NSFW content", "value": "Anywhere on the server, including names and avatars."},
+    {"name": "5. Respect privacy", "value": "Do not share anyone's personal information."},
+    {"name": "6. Keep it safe", "value": "No malware, attacks on real targets or leaked credentials."},
+    {"name": "7. Follow Discord's rules", "value": "The Terms of Service and Community Guidelines apply here."}
+  ],
+  "footer": "Last updated December 2026"
+}

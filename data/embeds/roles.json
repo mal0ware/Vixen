@@ -1,0 +1,14 @@
+{
+  "title": "Roles",
+  "description": "What each role means.",
+  "color": "#A371F7",
+  "fields": [
+    {"name": "Owner", "value": "Runs the server.", "inline": true},
+    {"name": "Admin", "value": "Manages channels, roles and settings.", "inline": true},
+    {"name": "Moderator", "value": "Keeps conversation on track and enforces the rules.", "inline": true},
+    {"name": "Contributor", "value": "Regularly shares work or helps others.", "inline": true},
+    {"name": "Member", "value": "Everyone who has joined.", "inline": true},
+    {"name": "Bots", "value": "Automated accounts.", "inline": true}
+  ],
+  "footer": "Name colours are cosmetic and do not grant permissions."
+}
