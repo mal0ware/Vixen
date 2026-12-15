@@ -43,6 +43,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Search your Discord history by meaning (scripts/discord_semantic.py, discord_summarise.py).
+search = [
+    "fastembed>=0.4",
+    "numpy>=1.26",
+]
 dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
