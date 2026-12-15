@@ -39,7 +39,7 @@ dependencies = [
     "matplotlib>=3.8",
     # Candlestick + financial chart helpers on top of matplotlib. Used by
     # services/charts.py for proper OHLC/volume rendering.
-    "mplfinance>=0.12",
+    "mplfinance>=0.12.10b0",  # only pre-releases exist; naming one lets pip pick them
 ]
 
 [project.optional-dependencies]
