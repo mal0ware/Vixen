@@ -55,7 +55,7 @@ def test_bot_roles_are_listed_as_left_out():
             }
         }
     )
-    assert "bot role MEE6" in bp.export(snap)
+    assert "role MEE6: run by a bot or integration" in bp.export(snap)
 
 
 def test_fuzz_random_servers_never_copy_more_open():

@@ -80,6 +80,10 @@ TOP_KEYS = {"name", "roles", "categories", "channels", "everyone_lacks"}
 # them as everyone_lacks, so the copy isn't more open than the source.
 EVERYDAY = tuple(n for n, _ in discord.Permissions() if n != "read_messages")
 # Permissions that only exist server-wide: a channel overwrite can't take them away.
+OUT_OF_REACH = (
+    "is out of reach here (above Vixen, a bot's or integration's, or named like @everyone)"
+)
+
 SERVER_ONLY = frozenset(
     {
         "administrator",
@@ -417,6 +421,9 @@ def compile_plan(
     """
     actions: list[dict] = []
     notes: list[str] = []
+    # A role named "Everyone" would be read as @everyone: treat it like a role Vixen can't
+    # touch (no give-backs, not a viewer, and nothing is made that would need to hide from it).
+    unreachable = {n.lower() for n in unreachable} | {"everyone", "@everyone"}
     roles = _lower_index(snap["roles"])
     cat_names = {
         cid: c["name"].lower() for cid, c in snap["channels"].items() if c["type"] == "category"
@@ -554,7 +561,7 @@ def compile_plan(
             mine = kept
         if mine and r.name.lower() in unreachable:
             notes.append(
-                f"@{r.name} is above Vixen or run by a bot here, so it isn't given back "
+                f"@{r.name} {OUT_OF_REACH}, so it isn't given back "
                 f"{', '.join(mine)} in new channels: stricter for them"
             )
             mine = []
@@ -732,8 +739,8 @@ def compile_plan(
         blocked = [n for n in [*hidden, *role_deny] if n.lower() in unreachable]
         if blocked:
             notes.append(
-                f"#{ch.name} skipped: it should hide from or deny {', '.join(blocked)}, which is "
-                "above Vixen or run by a bot here; create it by hand"
+                f"#{ch.name} skipped: it should hide from or deny {', '.join(blocked)}, which "
+                f"{OUT_OF_REACH}; create it by hand"
             )
             return
         odd_hidden = [n for n in [*hidden, *role_deny] if odd_name(n)]
@@ -785,7 +792,7 @@ def compile_plan(
         if too_high:
             roles_ = [r for r in roles_ if r.lower() not in unreachable]
             notes.append(
-                f"#{ch.name}: {', '.join(too_high)} is above Vixen or run by a bot here, so it "
+                f"#{ch.name}: {', '.join(too_high)} {OUT_OF_REACH}, so it "
                 "isn't given View; add it by hand (Administrator roles see it anyway)"
             )
         view_hides = [*hidden, *(r for r, perms in role_deny.items() if "read_messages" in perms)]
@@ -843,7 +850,7 @@ def compile_plan(
         if blocked and c.name.lower() not in cats:
             notes.append(
                 f"category {c.name} and its channels skipped: it should hide from or deny "
-                f"{', '.join(blocked)}, which is above Vixen or run by a bot here; "
+                f"{', '.join(blocked)}, which {OUT_OF_REACH}; "
                 "create it by hand"
             )
             continue
@@ -889,7 +896,7 @@ def compile_plan(
                 notes.append(
                     f"category {c.name}: "
                     f"{', '.join(r for r in c.private_to if r.lower() in unreachable)} "
-                    "is above Vixen or run by a bot here, so it isn't given View; add it by "
+                    f"{OUT_OF_REACH}, so it isn't given View; add it by "
                     "hand (Administrator roles see it anyway)"
                 )
             if (c.private or lacks_view) and cat_viewers and cat_hides:
@@ -960,7 +967,10 @@ def export(snap: dict) -> str:
         if r["name"] == "@everyone":
             continue
         if r["managed"]:
-            left_out_roles.append(f"bot role {r['name']}: made by its bot, not by blueprints")
+            left_out_roles.append(
+                f"role {r['name']}: run by a bot or integration (e.g. server boosts), not by "
+                "blueprints"
+            )
             continue
         d: dict = {"name": r["name"]}
         if r["color"] not in ("#000000", "0"):

@@ -83,7 +83,11 @@ def test_existing_role_with_extra_powers_is_named():
 
 @pytest.mark.parametrize("key", ["private_to", "hidden_from"])
 def test_everyone_is_not_a_listable_role(key):
-    with pytest.raises(bp.BlueprintError, match="@everyone"):
-        bp.compile_plan(
-            bp.parse(f'name: x\nchannels: [{{name: a, {key}: ["@everyone"]}}]'), tb.snapshot()
-        )
+    """Since round 32: dropped or skipped with a note, never applied to a role."""
+    out = bp.compile_plan(
+        bp.parse(f'name: x\nchannels: [{{name: a, {key}: ["@everyone"]}}]'), tb.snapshot()
+    )
+    assert any("named like @everyone" in n for n in out.notes)
+    assert not any(
+        a.get("target", "").lower() == "@everyone" and a.get("allow") for a in out.actions
+    )
