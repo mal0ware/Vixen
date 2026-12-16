@@ -18,7 +18,7 @@ You can ask for:
 
 Each step of a plan lists the IDs it will touch and what changes, for example `name: Member to Members` or `send_messages: inherit to deny`. A step that can't be undone says so. Nothing runs until you press Approve, and only your press counts. A plan too long for one message is shown over several, with the buttons on the last one.
 
-The result message has an Undo button. Undo shows its own plan and needs its own Approve. It works once, for 24 hours, and only for the latest plan in that server. If someone changed a field by hand in the meantime, undo leaves that field alone and tells you.
+The result message has an Undo button. Undo lives in memory, so a restart of Vixen forgets it. Undo shows its own plan and needs its own Approve. It works once, for 24 hours, and only for the latest plan in that server. If someone changed a field by hand in the meantime, undo leaves that field alone and tells you.
 
 ## What Vixen refuses, whatever the plan says
 
@@ -33,7 +33,7 @@ The result message has an Undo button. Undo shows its own plan and needs its own
 
 ## Blueprints
 
-A blueprint is a server layout in YAML. Send `!blueprint` with a `.yaml` file attached (or a ```yaml block```) to get a dry-run plan for that server. For a blueprint, Vixen only adds what's missing; it never edits or deletes. Powers a plan can't grant are left out of roles, and names with emoji are skipped; the plan's Notes list each one. `!blueprint export` (or `!blueprint export <server name>`) DMs you the layout as a file. Its first lines list anything a blueprint can't hold yet, such as permissions set for one member, or announcement and forum channels. To copy a server, export it, check the file, then `!blueprint` it into the other server.
+A blueprint is a server layout in YAML. Blueprints run in a DM with Vixen, because the plan can name private channels; put the server's name first. To copy a server you can also just ask in a DM ("set up Study like Lab"): Vixen reads the source server's permissions itself. Send `!blueprint` with a `.yaml` file attached (or a ```yaml block```) to get a dry-run plan for that server. For a blueprint, Vixen only adds what's missing; it never edits or deletes. Powers a plan can't grant are left out of roles, and names with emoji are skipped; the plan's Notes list each one. `!blueprint export` (or `!blueprint export <server name>`) DMs you the layout as a file. Its first lines list anything a blueprint can't hold yet, such as permissions set for one member, or announcement and forum channels. To copy a server, export it, check the file, then `!blueprint` it into the other server.
 
 ```yaml
 name: Study group

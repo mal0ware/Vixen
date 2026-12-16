@@ -106,8 +106,15 @@ ACTIONS = {
 # key can't smuggle text into the shown plan.
 KEYS = {
     "create_category": {"name", "private", "private_to_roles"},
-    "create_text_channel": {"name", "category", "topic", "private", "private_to_roles"},
-    "create_voice_channel": {"name", "category", "private", "private_to_roles"},
+    "create_text_channel": {
+        "name",
+        "category",
+        "topic",
+        "private",
+        "private_to_roles",
+        "own_permissions",
+    },
+    "create_voice_channel": {"name", "category", "private", "private_to_roles", "own_permissions"},
     "edit_channel": {"channel", "name", "topic", "category", "position"},
     "delete_channel": {"channel"},
     "create_role": {"name", "color", "hoist", "mentionable", "permissions"},
@@ -136,6 +143,10 @@ PLAN_SCHEMA = {
     "properties": {
         "reply": {"type": "string"},
         "guild": {"type": "string", "description": "server name the actions apply to"},
+        "copy_from": {
+            "type": "string",
+            "description": "name of a server to copy the layout of, instead of a blueprint",
+        },
         "blueprint": {
             "type": "string",
             "description": "YAML server blueprint, instead of actions, to set up a whole layout",
@@ -160,7 +171,8 @@ they appear in the snapshot. Name members by user ID or exact username, never ni
 Permission names are discord.py Permissions attribute names; only these can be granted:
 {grantable}. Colors are hex like "#5865F2".
 Never use emoji in names, topics or messages. Set "guild" to the server name.
-To set up a whole server or copy a layout, leave "actions" empty and put a YAML
+To copy another server's layout, leave "actions" empty and set "copy_from" to that
+server's name; Vixen reads its permissions itself. To set up a new layout, put a YAML
 blueprint in "blueprint" instead, in this form:
 name: Study group
 roles: [{{name: Member, color: "#5865F2", hoist: true, permissions: [send_messages]}}]
@@ -374,7 +386,7 @@ def check_grantable(names) -> list[str]:
     return out
 
 
-BOOL_KEYS = ("hoist", "mentionable", "private")
+BOOL_KEYS = ("hoist", "mentionable", "private", "own_permissions")
 LIST_KEYS = ("permissions", "grant", "revoke", "allow", "deny", "private_to_roles")
 
 
@@ -1103,7 +1115,27 @@ class ClaudeBridge(commands.Cog):
                 allowed_mentions=none,
             )
             return
+        if not actions and plan.get("copy_from") and not plan.get("blueprint"):
+            src = [x for x in self.bot.guilds if x.name.lower() == str(plan["copy_from"]).lower()]
+            if len(src) != 1 or not self.blueprint_source(src[0]):
+                await m.reply(
+                    f"{reply[:1500]}\n\nI can't copy {plan['copy_from']!r}: it must be a "
+                    "server I manage or one you own.",
+                    mention_author=False,
+                    allowed_mentions=none,
+                )
+                return
+            plan = {**plan, "blueprint": bpm.export(server_snapshot.take(src[0]))}
         if not actions and plan.get("blueprint"):
+            if m.guild is not None:
+                # A blueprint plan and its notes can name private channels and roles.
+                await m.reply(
+                    "Blueprints run in a DM with me, since the plan can name private "
+                    "channels. Send it there with the server's name.",
+                    mention_author=False,
+                    allowed_mentions=none,
+                )
+                return
             guild = self.resolve_guild(m, plan.get("guild"))
             if guild is None or guild.id not in self.managed:
                 name = guild.name if guild else plan.get("guild")
@@ -1671,7 +1703,7 @@ class ClaudeBridge(commands.Cog):
 
     async def op_create_text_channel(self, g, a):
         cat = self.pinned_category(g, a)
-        ow = self.category_overwrites(cat)
+        ow = {} if a.get("own_permissions") else self.category_overwrites(cat)
         if a.get("private") or a.get("private_to_roles"):
             ow[g.default_role] = discord.PermissionOverwrite(view_channel=False)
             for rid in a["_ids"].get("private_to_roles", []):
@@ -1692,7 +1724,7 @@ class ClaudeBridge(commands.Cog):
 
     async def op_create_voice_channel(self, g, a):
         cat = self.pinned_category(g, a)
-        ow = self.category_overwrites(cat)
+        ow = {} if a.get("own_permissions") else self.category_overwrites(cat)
         if a.get("private") or a.get("private_to_roles"):
             ow[g.default_role] = discord.PermissionOverwrite(view_channel=False)
             for rid in a["_ids"].get("private_to_roles", []):
@@ -1972,6 +2004,15 @@ class ClaudeBridge(commands.Cog):
             if k == "permissions":
                 if old & ~GRANTABLE_MASK:
                     raise PermissionError("the old permissions include a power; restore by hand")
+                gated = not getattr(g.default_role.permissions, "view_channel", True)
+                if (
+                    gated
+                    and discord.Permissions(old).view_channel
+                    and not r.permissions.view_channel
+                ):
+                    raise PermissionError(
+                        "@everyone can't see channels server-wide here; grant View Channel by hand"
+                    )
                 kw[k] = discord.Permissions(old)
             elif k == "colour":
                 kw[k] = discord.Colour(old)
@@ -1999,6 +2040,9 @@ class ClaudeBridge(commands.Cog):
         allow, deny = (discord.Permissions(v) for v in a["_before"])
         if allow.value & ~GRANTABLE_MASK:
             raise PermissionError("the old overwrite allowed a power; restore it by hand")
+        if allow.view_channel:
+            # Same rule as a plan: reopening a private channel to a role is done by hand.
+            check_not_opening_private(g, c, t, ["view_channel"])
         if t.is_default() and allow.value:
             raise PermissionError("plans may only deny permissions to @everyone")
         if not allow.value and not deny.value:
@@ -2036,13 +2080,19 @@ class ClaudeBridge(commands.Cog):
         if op == "delete_created":
             if a["kind"] == "channel":
                 c = g.get_channel(a["_ids"]["target"])
+                if getattr(getattr(c, "type", None), "name", "") == "category":
+                    return (
+                        f"deletes the category {getattr(c, 'name', a['name'])} for good; "
+                        "channels in it, including any added since, stay without a category"
+                    )
                 return (
                     f"deletes #{getattr(c, 'name', a['name'])} for good, with every message "
                     "posted in it since"
                 )
             r = g.get_role(a["_ids"]["target"])
             n = len(getattr(r, "members", []) or [])
-            return f"deletes the role @{a['name']} for good; {n} member(s) have it now"
+            name = getattr(r, "name", a["name"])
+            return f"deletes the role @{name} for good; {n} member(s) have it now"
         if op in ("restore_channel", "restore_role"):
             if op == "restore_role":
                 obj = g.get_role(a["_ids"]["role"])

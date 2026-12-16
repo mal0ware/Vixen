@@ -214,9 +214,10 @@ categories:
 
 
 async def blueprint_plan(cog, text):
-    g = cog.bot.guilds[0]
-    m = t.FakeMessage(OWNER, "!blueprint", guild=g)
-    await cog.deliver(m, {"reply": "Blueprint", "actions": [], "blueprint": text})
+    m = t.FakeMessage(OWNER, "!blueprint")  # blueprints run in a DM
+    await cog.deliver(
+        m, {"reply": "Blueprint", "guild": "Mal's server", "actions": [], "blueprint": text}
+    )
     return m
 
 
@@ -272,8 +273,10 @@ async def test_blueprint_refuses_powers_and_bad_yaml(tmp_path):
 
 async def test_blueprint_against_unmanaged_server_is_refused(tmp_path):
     cog = t.make_cog(tmp_path)
-    m = t.FakeMessage(OWNER, "!blueprint", guild=cog.bot.guilds[1])
-    await cog.deliver(m, {"reply": "Blueprint", "actions": [], "blueprint": BP})
+    m = t.FakeMessage(OWNER, "!blueprint")
+    await cog.deliver(
+        m, {"reply": "Blueprint", "guild": "Other place", "actions": [], "blueprint": BP}
+    )
     assert "managed list" in m.replies[-1][0]
 
 

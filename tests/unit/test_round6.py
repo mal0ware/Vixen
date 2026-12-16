@@ -163,12 +163,13 @@ def test_gated_servers_drop_view_from_roles():
 
 async def test_hidden_from_on_a_new_category_works_end_to_end(tmp_path):
     cog = t.make_cog(tmp_path)
-    m = t.FakeMessage(OWNER, "x", guild=cog.bot.guilds[0])
+    m = t.FakeMessage(OWNER, "x")  # blueprints run in a DM
     await cog.deliver(
         m,
         {
             "reply": "bp",
             "actions": [],
+            "guild": "Mal's server",
             "blueprint": "name: x\ncategories: [{name: Lab, hidden_from: [Member]}]",
         },
     )

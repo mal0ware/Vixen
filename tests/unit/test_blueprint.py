@@ -123,7 +123,9 @@ def test_compile_on_an_empty_server_creates_everything_in_order():
     assert staff == {"op": "create_role", "name": "Staff", "color": "#3FB950", "hoist": True}
     assert out.actions[5]["private_to_roles"] == ["Staff"]
     assert out.actions[4]["deny"] == ["send_messages"] and out.actions[4]["target"] == "@everyone"
-    assert out.notes == []
+    assert out.notes == [
+        "new roles are added near the bottom of the role list; drag them if order matters"
+    ]
 
 
 def test_compile_only_adds_what_is_missing_and_never_edits():

@@ -314,6 +314,12 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
             actions.append(a)
             planned_roles.add(r.name.lower())
         else:
+            for k in ("color", "hoist", "mentionable"):
+                want = getattr(r, k)
+                if k == "color" and want and want.lower() != str(have["color"]).lower():
+                    notes.append(f"@{r.name} exists with color {have['color']}; left as it is")
+                elif k != "color" and want != have[k]:
+                    notes.append(f"@{r.name} exists with {k}={have[k]}; left as it is")
             missing = sorted(set(r.permissions) - set(have["perms"]))
             if missing:
                 notes.append(f"@{r.name} exists without {', '.join(missing)}; left as it is")
@@ -324,13 +330,25 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
             raise BlueprintError(f"{where}: unknown role(s) {', '.join(unknown)}")
         return names
 
-    def channel_steps(ch: Channel, category: str | None, inherit: tuple | None = None) -> None:
+    def channel_steps(
+        ch: Channel,
+        category: str | None,
+        inherit: tuple | None = None,
+        own: Category | None = None,
+    ) -> None:
         if odd_name(ch.name):
             notes.append(f"#{ch.name} skipped: emoji or symbols in the name")
             return
         have = chans.get(chan_key(ch.name))
         if have is not None:
-            notes.append(f"#{ch.name} already exists; left as it is")
+            wants_private = ch.private or (own is not None and own.private)
+            if wants_private and not _hidden(snap, have):
+                notes.append(
+                    f"#{ch.name} already exists and is PUBLIC, but the blueprint wants it "
+                    "private; left as it is, change it by hand"
+                )
+            else:
+                notes.append(f"#{ch.name} already exists; left as it is")
             return
         op = "create_voice_channel" if ch.type == "voice" else "create_text_channel"
         a: dict = {"op": op, "name": ch.name}
@@ -339,15 +357,23 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
         if ch.topic:
             a["topic"] = ch.topic
         private, roles_ = ch.private, list(ch.private_to)
+        hidden = list(ch.hidden_from)
         if inherit is not None and not private:
             private, roles_ = inherit  # the category is public; the blueprint wants it private
+        if own is not None:
+            # The category already exists, so its permissions may not be the blueprint's.
+            # Give the channel the blueprint's own permissions instead of copying them.
+            a["own_permissions"] = True
+            if not private and own.private:
+                private, roles_ = True, list(own.private_to)
+            hidden = sorted(set(hidden) | set(own.hidden_from))
         if private:
             a["private"] = True
             if roles_:
                 a["private_to_roles"] = check_roles(roles_, f"#{ch.name}")
         actions.append(a)
-        if ch.hidden_from:
-            hide_steps(ch.name, ch.hidden_from)
+        if hidden:
+            hide_steps(ch.name, hidden)
         if ch.read_only:
             actions.append(
                 {
@@ -363,16 +389,18 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
             notes.append(f"category {c.name!r} and its channels skipped: emoji or symbols")
             continue
         inherit = None
+        own = None
         have = cats.get(c.name.lower())
         if have is not None:
-            if c.private and not _hidden(snap, have):
-                inherit = (True, list(c.private_to))
+            if c.private or c.hidden_from:
+                own = c
                 notes.append(
-                    f"category {c.name} exists and is public; its new channels are made "
-                    "private instead (the category itself isn't changed)"
+                    f"category {c.name} already exists with its own permissions; its new "
+                    "channels get the blueprint's permissions instead of copying the "
+                    "category's (the category itself isn't changed)"
                 )
             else:
-                notes.append(f"category {c.name} already exists; channels go into it")
+                notes.append(f"category {c.name} already exists; new channels copy its permissions")
         else:
             a = {"op": "create_category", "name": c.name}
             if c.private:
@@ -383,9 +411,13 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
             if c.hidden_from:
                 hide_steps(c.name, c.hidden_from)
         for ch in c.channels:
-            channel_steps(ch, c.name, inherit)
+            channel_steps(ch, c.name, inherit, own)
     for ch in bp.channels:
         channel_steps(ch, None)
+    if any(a["op"] == "create_role" for a in actions):
+        notes.append(
+            "new roles are added near the bottom of the role list; drag them if order matters"
+        )
     return Compiled(actions, notes)
 
 
@@ -438,6 +470,16 @@ def export(snap: dict) -> str:
                 role = snap["roles"].get(rid)
                 if role and not role["managed"]:
                     out.append(role["name"])
+            if kind == "role":
+                # What the blueprint keys express: View allow/deny, and @everyone's Send deny.
+                allow = set(pair["allow"]) - {"read_messages"}
+                deny = set(pair["deny"]) - {"read_messages"}
+                if rid == everyone_id:
+                    deny -= {"send_messages"}
+                extra = [f"allow {n}" for n in sorted(allow)] + [f"deny {n}" for n in sorted(deny)]
+                if extra:
+                    who = snap["roles"].get(rid, {}).get("name", rid)
+                    left_out.append(f"#{c['name']}: {who} {', '.join(extra)}")
         return sorted(set(out))
 
     def channel(c: dict) -> dict:
@@ -492,6 +534,7 @@ def export(snap: dict) -> str:
         out["channels"] = loose
     body = yaml.safe_dump(out, sort_keys=False, allow_unicode=True, width=100)
     head = "".join(f"# Left out: {x}\n" for x in sorted(set(left_out)))
+    head += "# Not covered by blueprints: NSFW, slowmode, role and channel order.\n"
     text = head + body
     if len(text.encode("utf-8")) > MAX_BYTES:
         text = f"# Warning: larger than {MAX_BYTES} bytes; split it before applying.\n" + text
