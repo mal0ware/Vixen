@@ -1582,7 +1582,9 @@ class ClaudeBridge(commands.Cog):
         if op == "set_channel_permissions":
             check_grantable(a.get("allow"))
             check_known(a.get("deny"))
-            new_t = later("role", a["target"])
+            is_everyone = str(a["target"]).strip().lower() in ("@everyone", "everyone")
+            # @everyone is always the server's own role, never one a plan creates.
+            new_t = None if is_everyone else later("role", a["target"])
             if new_t:
                 ids["target"] = new_t  # a role this plan creates: no powers, below Vixen
                 if c is not None:

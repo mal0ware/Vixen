@@ -453,6 +453,9 @@ def compile_plan(
         if odd_name(r.name):
             notes.append(f"role {r.name!r} skipped: emoji or symbols in the name")
             continue
+        if r.name.strip().lstrip("@").lower() == "everyone":
+            notes.append(f"role {r.name!r} skipped: it would be confused with @everyone")
+            continue
         have = roles.get(r.name.lower())
         if have is None:
             a: dict = {"op": "create_role", "name": r.name}
@@ -806,10 +809,16 @@ def compile_plan(
         if hidden:
             hide_steps(ch.name, hidden, ref)
         role_deny_steps(ch.name, ref, role_deny)
+        # Never give back what the target's existing category denies to anyone either: its
+        # denies stay on the new channel, and a give-back would beat them.
+        cat_have = cats.get(category.lower()) if category else None
+        cat_denied = {
+            n for pair in (cat_have or {}).get("overwrites", {}).values() for n in pair["deny"]
+        }
         everyday_steps(
             ch.name,
             ref,
-            set(wanted_deny) | ({"send_messages"} if ch.read_only else set()),
+            set(wanted_deny) | ({"send_messages"} if ch.read_only else set()) | cat_denied,
             role_deny,
         )
         deny = list(wanted_deny)
