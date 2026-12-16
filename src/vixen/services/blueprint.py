@@ -162,6 +162,11 @@ def _channel(d: Any, where: str) -> Channel:
         deny_everyone=_names(d.get("deny_everyone"), f"{where}.deny_everyone"),
         nsfw=_bool(d.get("nsfw", False), f"{where}.nsfw"),
     )
+    if set(ch.deny_everyone) & {"view_channel", "read_messages"}:
+        ch.private = True  # hiding from @everyone is what private means
+        ch.deny_everyone = [
+            n for n in ch.deny_everyone if n not in ("view_channel", "read_messages")
+        ]
     if kind == "voice" and ch.nsfw:
         raise BlueprintError(f"{where}: nsfw is for text channels")
     ch.private = ch.private or bool(ch.private_to)
@@ -208,6 +213,12 @@ def parse(text: str) -> Blueprint:
             )
         )
     bp.channels = [_channel(x, f"channels[{j}]") for j, x in enumerate(d.get("channels") or [])]
+    for c in bp.categories:
+        if set(c.deny_everyone) & {"view_channel", "read_messages"}:
+            c.private = True
+            c.deny_everyone = [
+                n for n in c.deny_everyone if n not in ("view_channel", "read_messages")
+            ]
     check_limits(bp)
     return bp
 
@@ -430,10 +441,12 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
         hidden = list(ch.hidden_from)
         if cat is not None and not private and cat.private and cat_exists:
             private, roles_ = True, list(cat.private_to)  # the category's privacy, made explicit
+        wanted_deny = list(ch.deny_everyone)
         if cat is not None:
             # Always its own deny steps: a new channel copies the category from Discord's
-            # cache, which may not have the category's hide yet.
+            # cache, which may not have the category's hide or denies yet.
             hidden = sorted(set(hidden) | set(cat.hidden_from))
+            wanted_deny += [n for n in cat.deny_everyone if n not in wanted_deny]
         odd_hidden = [n for n in hidden if odd_name(n)]
         if odd_hidden:
             notes.append(
@@ -445,6 +458,14 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
         if have is not None:
             before = len(notes)
             visibility_notes(f"#{ch.name}", have, private, roles_, hidden)
+            ev = have.get("overwrites", {}).get(f"role:{everyone}", {}).get("deny", [])
+            want = set(wanted_deny) | ({"send_messages"} if ch.read_only else set())
+            lacking = sorted(n for n in want if n not in ev)
+            if lacking:
+                notes.append(
+                    f"#{ch.name} already exists without @everyone deny {', '.join(lacking)} "
+                    "that the blueprint wants; change it by hand"
+                )
             if len(notes) == before:
                 notes.append(f"#{ch.name} already exists; left as it is")
             return
@@ -458,7 +479,7 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
             notes.append(f"#{ch.name}: topic left out (emoji or symbols in it)")
         elif ch.topic:
             a["topic"] = ch.topic
-        if cat_exists and (private or hidden):
+        if cat_exists and (private or hidden or wanted_deny):
             # The category is already on the server, so its permissions may not be the
             # blueprint's: the channel gets the blueprint's own instead of copying them.
             a["own_permissions"] = True
@@ -472,7 +493,7 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
         ref = len(actions)
         if hidden:
             hide_steps(ch.name, hidden, ref)
-        deny = list(ch.deny_everyone)
+        deny = list(wanted_deny)
         if ch.read_only and "send_messages" not in deny:
             deny.append("send_messages")
         if deny:
@@ -503,7 +524,14 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
             visibility_notes(
                 f"category {c.name}", have, c.private, list(c.private_to), list(c.hidden_from)
             )
-            if c.private or c.hidden_from:
+            ev = have.get("overwrites", {}).get(f"role:{everyone}", {}).get("deny", [])
+            lacking = sorted(n for n in c.deny_everyone if n not in ev)
+            if lacking:
+                notes.append(
+                    f"category {c.name} already exists without @everyone deny "
+                    f"{', '.join(lacking)}; its new channels get it, the category doesn't"
+                )
+            if c.private or c.hidden_from or c.deny_everyone:
                 notes.append(
                     f"category {c.name} already exists; its new channels get the blueprint's "
                     "permissions instead of copying the category's (the category isn't changed)"
