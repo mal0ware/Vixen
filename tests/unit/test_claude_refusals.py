@@ -130,6 +130,7 @@ def make_cog(tmp_path, guilds=None, enabled=True):
     cog.state_file = tmp_path / "state.json"
     cog.local_chat = None
     cog.sessions = {}
+    cog.undo = {}
     cog.claude_calls = []
 
     async def fake_ask(m, text):

@@ -34,6 +34,10 @@ Before every step Vixen checks again that the bridge is on, the server is
 still managed and the owner is set, and the safety checks run again on the
 live object.
 
+Every plan shows what each step changes (before -> after), and every applied
+plan offers an Undo button (owner only). Undo is itself shown as a plan and
+needs its own Approve. Deletions can't be undone, and the plan says so.
+
 Claude never sees the bot token. It gets a text snapshot of the server and
 returns JSON that matches PLAN_SCHEMA; Vixen alone talks to Discord. A call
 from a server channel runs with no tools, so text planted in a server can't
@@ -211,6 +215,17 @@ ENV_KEEP = (
     "CLAUDE_CONFIG_DIR",
 )
 
+# Steps only Vixen builds, to undo an applied plan. Never accepted from Claude:
+# a plan with one of these ops is refused like any op off ACTIONS.
+UNDO_OPS = {
+    "delete_created",
+    "restore_channel",
+    "restore_role",
+    "restore_overwrite",
+    "delete_message",
+}
+UNDO_WINDOW = 24 * 3600  # seconds an applied plan can be undone
+
 # Ops a plan may ask for that Vixen will never run. Listed so the refusal can
 # name them; any op not in ACTIONS is refused the same way.
 FORBIDDEN_OPS_HINT = (
@@ -248,6 +263,7 @@ class Pending:
     results: list[str] = field(default_factory=list)
     created: float = field(default_factory=time.monotonic)
     generation: int = 0  # the bridge's off-count when shown; any "off" since voids the plan
+    is_undo: bool = False  # built by Vixen to undo the last plan; may use UNDO_OPS
 
 
 # ---------------------------------------------------------------------- pure checks
@@ -375,6 +391,27 @@ def check_channel_editable(g, c) -> None:
 check_channel_deletable = check_channel_editable
 
 
+def perm_change(before, after) -> str:
+    """'+a, +b; -c' between two Permissions, or 'unchanged'."""
+    b = {n for n, v in before if v}
+    a = {n for n, v in after if v}
+    plus, minus = sorted(a - b), sorted(b - a)
+    parts = []
+    if plus:
+        parts.append("+" + ", +".join(plus))
+    if minus:
+        parts.append("-" + ", -".join(minus))
+    return "; ".join(parts) or "unchanged"
+
+
+def overwrite_change(before, after) -> str:
+    """How a channel overwrite changes, per permission: allow, deny or inherit."""
+    word = {True: "allow", False: "deny", None: "inherit"}
+    old, new = dict(before), dict(after)
+    parts = [f"{n}: {word[old[n]]} to {word[new[n]]}" for n in sorted(new) if old[n] != new[n]]
+    return ", ".join(parts) or "unchanged"
+
+
 def plan_has_emoji(action: dict) -> bool:
     return any(has_emoji(t) or EMOJI.search(t) for t in _texts(action))
 
@@ -461,9 +498,10 @@ class ApproveView(discord.ui.View):
         )
         results = await self.cog.apply(self.pending)
         text = "\n".join(results)[:1900]
-        await interaction.followup.send(
-            f"Done:\n{text}", allowed_mentions=discord.AllowedMentions.none()
-        )
+        kw: dict = {"allowed_mentions": discord.AllowedMentions.none()}
+        if not self.pending.is_undo and self.cog.undo_plan(self.pending.guild_id):
+            kw["view"] = UndoView(self.cog, self.pending.guild_id)
+        await interaction.followup.send(f"Done:\n{text}", **kw)
 
     async def on_timeout(self) -> None:
         self.pending.done = True  # an old plan can't be approved later
@@ -473,6 +511,42 @@ class ApproveView(discord.ui.View):
         self.pending.done = True
         await interaction.response.edit_message(
             content=_text(interaction) + "\n\nCancelled.", view=None
+        )
+
+
+class UndoView(discord.ui.View):
+    """One button under a Done message: show the undo plan (it needs its own Approve)."""
+
+    def __init__(self, cog: ClaudeBridge, guild_id: int):
+        super().__init__(timeout=UNDO_WINDOW)
+        self.cog, self.guild_id = cog, guild_id
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.cog.owner_id:
+            await interaction.response.send_message("Only the owner can undo.", ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="Undo", style=discord.ButtonStyle.secondary)
+    async def undo(self, interaction: discord.Interaction, _: discord.ui.Button):
+        p = self.cog.undo_plan(self.guild_id)
+        if p is None or self.cog.approval_problem(p):
+            await interaction.response.send_message(
+                "Nothing to undo: it was undone, expired, or the bridge was turned off.",
+                ephemeral=True,
+            )
+            return
+        steps = "\n".join(f"{i}. {self.cog.describe(a)}" for i, a in enumerate(p.actions, 1))
+        body = f"Undo plan ({len(p.actions)} steps):\n{steps}"
+        if len(body) > 2000:
+            await interaction.response.send_message(
+                "The undo plan is too long to show in full; undo by hand.", ephemeral=True
+            )
+            return
+        await interaction.response.send_message(
+            body,
+            view=ApproveView(self.cog, p),
+            allowed_mentions=discord.AllowedMentions.none(),
         )
 
 
@@ -502,6 +576,7 @@ class ClaudeBridge(commands.Cog):
         self.sessions: dict[int, str] = {}  # DM/channel id -> Claude session id
         self.lock = asyncio.Lock()
         self.proc: asyncio.subprocess.Process | None = None
+        self.undo: dict[int, tuple[int, float, list[dict]]] = {}
 
     # ------------------------------------------------------------------ routing
 
@@ -789,7 +864,10 @@ class ClaudeBridge(commands.Cog):
             if k in ids:
                 text += f" [{ids[k]}]"
             parts.append(text)
-        return f"{a['op']} ({', '.join(parts)})"
+        line = f"{a['op']} ({', '.join(parts)})"
+        if a.get("_preview"):
+            line += " -> " + discord.utils.escape_markdown(clean(a["_preview"]))
+        return line
 
     # ------------------------------------------------------------------ resolving
 
@@ -896,7 +974,59 @@ class ClaudeBridge(commands.Cog):
                 self.name_taken(g, a["name"], other_than=r)
             self.role_kw(a, base=r.permissions)
         a["_ids"] = ids
+        a["_preview"] = self.preview(g, a)
         return a
+
+    def preview(self, g, a: dict) -> str:
+        """What the step changes, in Vixen's words from the live server."""
+        op, ids = a["op"], a.get("_ids", {})
+        out: list[str] = []
+        if op == "edit_channel":
+            c = g.get_channel(ids["channel"])
+            for k in ("name", "topic", "position"):
+                if k in a:
+                    out.append(f"{k}: {getattr(c, k, None)!s} to {a[k]!s}")
+            if "category" in a:
+                old = getattr(getattr(c, "category", None), "name", "none")
+                out.append(f"category: {old} to {a['category']}")
+        elif op == "edit_role":
+            r = g.get_role(ids["role"])
+            for k, attr in (
+                ("name", "name"),
+                ("color", "color"),
+                ("hoist", "hoist"),
+                ("mentionable", "mentionable"),
+            ):
+                if k in a:
+                    out.append(f"{k}: {getattr(r, attr, None)!s} to {a[k]!s}")
+            kw = self.role_kw(a, base=r.permissions)
+            if "permissions" in kw:
+                out.append("permissions " + perm_change(r.permissions, kw["permissions"]))
+        elif op == "set_channel_permissions":
+            c, t = g.get_channel(ids["channel"]), g.get_role(ids["target"])
+            before = c.overwrites_for(t)
+            after = self.new_overwrite(before, a)
+            out.append("overwrite " + overwrite_change(before, after))
+        elif op == "delete_channel":
+            out.append("can't be undone: the channel and its messages are gone for good")
+        elif op == "delete_role":
+            r = g.get_role(ids["role"])
+            n = len(getattr(r, "members", []) or [])
+            out.append(f"can't be undone; {n} member(s) have this role")
+        elif op in ("create_text_channel", "create_voice_channel") and a.get("category"):
+            out.append(f"starts with {a['category']}'s permissions")
+        elif op == "send_message":
+            out.append("posts publicly; undo deletes it")
+        return "; ".join(out)
+
+    @staticmethod
+    def new_overwrite(before, a):
+        ow = discord.PermissionOverwrite(**{k: v for k, v in before})
+        for n in check_grantable(a.get("allow")):
+            setattr(ow, n, True)
+        for n in check_known(a.get("deny")):
+            setattr(ow, n, False)
+        return ow
 
     def _by_id(self, g, a, key, what):
         cid = a.get("_ids", {}).get(key)
@@ -937,25 +1067,51 @@ class ClaudeBridge(commands.Cog):
         if g is None:
             return ["Server not found."]
         out = []
+        inverses: list[dict] = []
         for i, a in enumerate(p.actions, 1):
             stop = self.approval_problem(p)
             if stop:
                 out.append(f"Stopped before step {i}: {stop}")
                 break
             try:
-                if a.get("op") not in ACTIONS:
-                    raise PermissionError(f"{a.get('op')} is not an op Vixen runs")
+                op = a.get("op")
+                undo_step = op in UNDO_OPS and a.get("_undo") is True and p.is_undo
+                if op not in ACTIONS and not undo_step:
+                    raise PermissionError(f"{op} is not an op Vixen runs")
                 if "_ids" not in a:
                     raise PermissionError("step was not checked when the plan was shown")
-                await getattr(self, "op_" + a["op"])(g, a)
+                inv = await getattr(self, "op_" + op)(g, a)
                 out.append(f"{i}. ok: {self.describe(a)}")
+                if isinstance(inv, dict):
+                    inv["_undo"] = True
+                    inverses.append(inv)
             except Exception as e:
                 out.append(f"{i}. FAILED {a['op']}: {type(e).__name__}: {e}")
             log.info("claude_action", guild_id=g.id, op=a.get("op"), ok=out[-1].split(":")[0])
+        if inverses and not p.is_undo:
+            self.undo[p.guild_id] = (self.generation, time.monotonic(), inverses[::-1])
+        elif p.is_undo:
+            self.undo.pop(p.guild_id, None)  # one level of undo
         return out
 
+    def undo_plan(self, guild_id: int) -> Pending | None:
+        """The undo of the last applied plan in that server, while it's still valid."""
+        entry = self.undo.get(guild_id)
+        if entry is None:
+            return None
+        gen, at, steps = entry
+        if gen != self.generation or time.monotonic() - at > UNDO_WINDOW:
+            self.undo.pop(guild_id, None)
+            return None
+        return Pending(guild_id, [dict(x) for x in steps], generation=self.generation, is_undo=True)
+
+    @staticmethod
+    def _undo_delete(kind: str, obj, name: str) -> dict:
+        return {"op": "delete_created", "kind": kind, "name": name, "_ids": {"target": obj.id}}
+
     async def op_create_category(self, g, a):
-        await g.create_category(a["name"], reason="Approved Claude plan")
+        c = await g.create_category(a["name"], reason="Approved Claude plan")
+        return self._undo_delete("channel", c, a["name"]) if c is not None else None
 
     @staticmethod
     def category_overwrites(cat) -> dict:
@@ -973,22 +1129,24 @@ class ClaudeBridge(commands.Cog):
                     raise LookupError(f"role {rid} no longer exists")
                 ow[r] = discord.PermissionOverwrite(view_channel=True)
             ow[g.me] = discord.PermissionOverwrite(view_channel=True)
-        await g.create_text_channel(
+        c = await g.create_text_channel(
             a["name"],
             category=cat,
             topic=a.get("topic"),
             overwrites=ow,
             reason="Approved Claude plan",
         )
+        return self._undo_delete("channel", c, a["name"]) if c is not None else None
 
     async def op_create_voice_channel(self, g, a):
         cat = self.pinned_category(g, a)
-        await g.create_voice_channel(
+        c = await g.create_voice_channel(
             a["name"],
             category=cat,
             overwrites=self.category_overwrites(cat),
             reason="Approved Claude plan",
         )
+        return self._undo_delete("channel", c, a["name"]) if c is not None else None
 
     async def op_edit_channel(self, g, a):
         c = self.pinned_channel(g, a)
@@ -996,12 +1154,22 @@ class ClaudeBridge(commands.Cog):
         kw = {k: a[k] for k in ("name", "topic", "position") if k in a}
         if "category" in a:
             kw["category"] = self.pinned_category(g, a)
+        before = {k: getattr(c, k, None) for k in kw}
+        if "category" in before:
+            before["category"] = getattr(before["category"], "id", None)
         await c.edit(**kw, reason="Approved Claude plan")
+        return {
+            "op": "restore_channel",
+            "channel": c.name,
+            "before": before,
+            "_ids": {"channel": c.id},
+        }
 
     async def op_delete_channel(self, g, a):
         c = self.pinned_channel(g, a)
         check_channel_editable(g, c)
         await c.delete(reason="Approved Claude plan")
+        return None  # can't be undone; the plan said so
 
     def role_kw(self, a, base: discord.Permissions | None = None) -> dict:
         kw = {}
@@ -1025,16 +1193,32 @@ class ClaudeBridge(commands.Cog):
 
     async def op_create_role(self, g, a):
         self.name_taken(g, a["name"])
-        await g.create_role(**self.role_kw(a), reason="Approved Claude plan")
+        r = await g.create_role(**self.role_kw(a), reason="Approved Claude plan")
+        return self._undo_delete("role", r, a["name"]) if r is not None else None
 
     async def op_edit_role(self, g, a):
         r = self.pinned_role(g, a)
         if "name" in a:
             self.name_taken(g, a["name"], other_than=r)
-        await r.edit(**self.role_kw(a, base=r.permissions), reason="Approved Claude plan")
+        kw = self.role_kw(a, base=r.permissions)
+        before = {
+            "name": r.name,
+            "colour": r.color.value,
+            "hoist": r.hoist,
+            "mentionable": r.mentionable,
+            "permissions": r.permissions.value,
+        }
+        await r.edit(**kw, reason="Approved Claude plan")
+        return {
+            "op": "restore_role",
+            "role": before["name"],
+            "before": before,
+            "_ids": {"role": r.id},
+        }
 
     async def op_delete_role(self, g, a):
         await self.pinned_role(g, a).delete(reason="Approved Claude plan")
+        return None  # can't be undone; the plan said so
 
     async def op_set_channel_permissions(self, g, a):
         allow = check_grantable(a.get("allow"))
@@ -1046,25 +1230,118 @@ class ClaudeBridge(commands.Cog):
         if t.is_default() and allow:
             raise PermissionError("plans may only deny permissions to @everyone")
         check_overwrite_target(t, self._me_top(g))
-        ow = c.overwrites_for(t)
-        for n in allow:
-            setattr(ow, n, True)
-        for n in check_known(a.get("deny")):
-            setattr(ow, n, False)
+        before = c.overwrites_for(t)
+        ow = self.new_overwrite(before, a)
+        b_allow, b_deny = before.pair()
         await c.set_permissions(t, overwrite=ow, reason="Approved Claude plan")
+        return {
+            "op": "restore_overwrite",
+            "channel": c.name,
+            "target": t.name,
+            "allow": b_allow.value,
+            "deny": b_deny.value,
+            "_ids": {"channel": c.id, "target": t.id},
+        }
 
     async def op_add_member_role(self, g, a):
         r = self.pinned_role(g, a)
-        await (await self.pinned_member(g, a)).add_roles(r, reason="Approved Claude plan")
+        m = await self.pinned_member(g, a)
+        await m.add_roles(r, reason="Approved Claude plan")
+        return {
+            "op": "remove_member_role",
+            "member": str(m.id),
+            "role": r.name,
+            "_ids": {"member": m.id, "role": r.id},
+        }
 
     async def op_remove_member_role(self, g, a):
         r = self.pinned_role(g, a)
-        await (await self.pinned_member(g, a)).remove_roles(r, reason="Approved Claude plan")
+        m = await self.pinned_member(g, a)
+        await m.remove_roles(r, reason="Approved Claude plan")
+        return {
+            "op": "add_member_role",
+            "member": str(m.id),
+            "role": r.name,
+            "_ids": {"member": m.id, "role": r.id},
+        }
 
     async def op_send_message(self, g, a):
-        await self.pinned_channel(g, a).send(
+        c = self.pinned_channel(g, a)
+        msg = await c.send(
             str(a["content"])[:2000], allowed_mentions=discord.AllowedMentions.none()
         )
+        if msg is None:
+            return None
+        return {
+            "op": "delete_message",
+            "channel": c.name,
+            "message": msg.id,
+            "_ids": {"channel": c.id, "message": msg.id},
+        }
+
+    # ------------------------------------------------------------------ undo ops
+    # Only reachable from a Pending with is_undo=True, built by undo_plan().
+
+    async def op_delete_created(self, g, a):
+        oid = a["_ids"]["target"]
+        if a["kind"] == "role":
+            r = g.get_role(oid)
+            if r is None:
+                raise LookupError(f"role {a['name']!r} is already gone")
+            check_role_safe(r, self._me_top(g), g)  # it may have gained power since
+            await r.delete(reason="Undo of an approved Claude plan")
+        else:
+            c = g.get_channel(oid)
+            if c is None:
+                raise LookupError(f"#{a['name']} is already gone")
+            check_channel_editable(g, c)
+            await c.delete(reason="Undo of an approved Claude plan")
+
+    async def op_restore_channel(self, g, a):
+        c = self.pinned_channel(g, a)
+        check_channel_editable(g, c)
+        kw = dict(a["before"])
+        if "category" in kw:
+            kw["category"] = g.get_channel(kw["category"]) if kw["category"] else None
+        await c.edit(**kw, reason="Undo of an approved Claude plan")
+
+    async def op_restore_role(self, g, a):
+        r = self.pinned_role(g, a)  # safety re-checked on the live role
+        b = a["before"]
+        perms = discord.Permissions(b["permissions"])
+        if perms.value & ~GRANTABLE_MASK:
+            raise PermissionError("the old permissions include a power; restore it by hand")
+        self.name_taken(g, b["name"], other_than=r)
+        await r.edit(
+            name=b["name"],
+            colour=discord.Colour(b["colour"]),
+            hoist=b["hoist"],
+            mentionable=b["mentionable"],
+            permissions=perms,
+            reason="Undo of an approved Claude plan",
+        )
+
+    async def op_restore_overwrite(self, g, a):
+        c = self.pinned_channel(g, a)
+        check_channel_editable(g, c)
+        t = g.get_role(a["_ids"]["target"])
+        if t is None:
+            raise LookupError(f"{a['target']!r} no longer exists")
+        check_overwrite_target(t, self._me_top(g))
+        allow = discord.Permissions(a["allow"])
+        if allow.value & ~GRANTABLE_MASK:
+            raise PermissionError("the old overwrite allowed a power; restore it by hand")
+        if t.is_default() and allow.value:
+            raise PermissionError("plans may only deny permissions to @everyone")
+        ow = discord.PermissionOverwrite.from_pair(allow, discord.Permissions(a["deny"]))
+        await c.set_permissions(t, overwrite=ow, reason="Undo of an approved Claude plan")
+
+    async def op_delete_message(self, g, a):
+        c = self.pinned_channel(g, a)
+        msg = await c.fetch_message(a["_ids"]["message"])
+        if msg.author.id != getattr(g.me, "id", None):
+            raise PermissionError("undo only deletes Vixen's own messages")
+        await msg.delete()
 
 
 async def setup(bot: commands.Bot):
