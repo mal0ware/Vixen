@@ -25,7 +25,13 @@ What a plan can never do (each has a test in tests/unit/test_claude_refusals.py)
 - edit or delete the rules, system or community-updates channel;
 - create a role, or rename one, to a name another role already has;
 - pick a member by nickname: members are named by user ID or exact username;
-- carry emoji, bidi or zero-width characters, or a value too long to show.
+- carry emoji, bidi or zero-width characters, or a value too long to show,
+  or a value of the wrong type ("false" is not false);
+- take away or delete a role that restricts members (deny overwrites), or
+  let a role see a private channel it couldn't see before.
+
+New channels start with their category's overwrites, exactly as Discord's own
+"Create Channel" does; those can include powers the category already gives.
 
 What Mal sees is what runs. Every name in a plan is resolved to an ID before
 the plan is shown, the shown plan lists those IDs, and Approve applies by ID.
@@ -47,8 +53,10 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -253,6 +261,24 @@ class Pending:
 # ---------------------------------------------------------------------- pure checks
 
 
+def has_hidden(text: str) -> bool:
+    """Characters that change how text reads, or show as nothing.
+
+    Format, private-use and surrogate characters (bidi marks, tags, zero-width
+    joiners), control characters other than line breaks and tabs, and the blank
+    or invisible marks in HIDDEN (Hangul fillers, braille blank, variation
+    selectors, Mongolian selectors, the combining grapheme joiner).
+    """
+    for ch in text:
+        cat = unicodedata.category(ch)
+        if cat in ("Cf", "Co", "Cs") or (cat == "Cc" and ch not in "\n\r\t"):
+            return True
+        o = ord(ch)
+        if 0xFE00 <= o <= 0xFE0E or 0x180B <= o <= 0x180F or o == 0x034F:
+            return True
+    return bool(HIDDEN.search(text))
+
+
 def plan_problem(actions: list[dict]) -> str | None:
     """Why a whole plan is refused before anything is resolved, or None.
 
@@ -270,7 +296,7 @@ def plan_problem(actions: list[dict]) -> str | None:
             return f"Refused: {a['op']} doesn't take {', '.join(extra)}."
     if any(plan_has_emoji(a) for a in actions):
         return "Refused: the plan has emoji in it."
-    if any(HIDDEN.search(t) for a in actions for t in _texts(a)):
+    if any(has_hidden(t) for a in actions for t in _texts(a)):
         return "Refused: the plan has hidden or direction-changing characters in it."
     return None
 
@@ -296,6 +322,28 @@ def check_grantable(names) -> list[str]:
             raise PermissionError(f"{n} is never granted by a Claude plan; grant it by hand")
         out.append(n)
     return out
+
+
+BOOL_KEYS = ("hoist", "mentionable")
+LIST_KEYS = ("permissions", "grant", "revoke", "allow", "deny", "private_to_roles")
+
+
+def check_types(a: dict) -> None:
+    """Each value must be the type it is shown as: "false" is not False."""
+    for k, v in a.items():
+        if k == "op":
+            continue
+        if k in BOOL_KEYS:
+            if not isinstance(v, bool):
+                raise TypeError(f"{k} must be true or false, not {v!r}")
+        elif k == "position":
+            if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= 500:
+                raise TypeError(f"position must be a whole number from 0 to 500, not {v!r}")
+        elif k in LIST_KEYS:
+            if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+                raise TypeError(f"{k} must be a list of names")
+        elif not isinstance(v, str):
+            raise TypeError(f"{k} must be text, not {type(v).__name__}")
 
 
 def check_known(names) -> list[str]:
@@ -355,6 +403,37 @@ def check_role_safe(r, my_top=None, g=None) -> None:
         )
 
 
+def restricting_channels(g, r) -> list[str]:
+    """Channels where a role takes something away (a Muted or Jail role)."""
+    out = []
+    for c in getattr(g, "channels", []) if g is not None else []:
+        _, deny = c.overwrites_for(r).pair()
+        if deny.value:
+            out.append("#" + c.name)
+    return out
+
+
+def check_not_restricting(g, r) -> None:
+    """Taking or deleting a role that restricts people would undo moderation."""
+    where = restricting_channels(g, r)
+    if where:
+        raise PermissionError(
+            f"{r.name} restricts members in {', '.join(where[:5])}; "
+            "removing or deleting it undoes moderation, so do it by hand"
+        )
+
+
+def check_not_opening_private(g, c, t, allow) -> None:
+    """A plan may not let a new role see a channel @everyone can't see."""
+    if "view_channel" not in allow and "read_messages" not in allow:
+        return
+    everyone = c.overwrites_for(g.default_role)
+    hidden = everyone.view_channel is False
+    already = c.overwrites_for(t).view_channel is True
+    if hidden and not already:
+        raise PermissionError(f"#{c.name} is private; open it to {t.name} by hand")
+
+
 def check_overwrite_target(r, my_top=None) -> None:
     """Refuses overwrites for a managed role or one at or above Vixen."""
     if r.is_default():
@@ -377,6 +456,22 @@ check_channel_deletable = check_channel_editable
 
 def plan_has_emoji(action: dict) -> bool:
     return any(has_emoji(t) or EMOJI.search(t) for t in _texts(action))
+
+
+def kill_tree(proc) -> None:
+    """Stop a subprocess and its children. On Windows `claude` may be a .cmd
+    wrapper, and killing cmd.exe alone would leave the real CLI running."""
+    try:
+        if os.name == "nt" and getattr(proc, "pid", None):
+            subprocess.Popen(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        else:
+            proc.kill()
+    except (OSError, ProcessLookupError):
+        pass
 
 
 def claude_env(environ) -> dict[str, str]:
@@ -543,9 +638,10 @@ class ClaudeBridge(commands.Cog):
         if not self.enabled or not text or text.startswith("!"):
             return
         log.info("claude_inbound", user_id=m.author.id, channel_id=m.channel.id, chars=len(text))
+        gen = self.generation  # any "off" after this point drops the whole exchange
         async with m.channel.typing():
             try:
-                out = await self.ask_claude(m, text)
+                out = await self.ask_claude(m, text, gen)
             except Exception as e:
                 log.exception("claude_call_failed")
                 await m.reply(
@@ -553,14 +649,20 @@ class ClaudeBridge(commands.Cog):
                     allowed_mentions=discord.AllowedMentions.none(),
                 )
                 return
-        await self.deliver(m, out)
+        if not self.enabled or self.generation != gen:
+            await m.reply(
+                "The Claude bridge was turned off, so that reply was dropped.",
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return
+        await self.deliver(m, out, gen)
 
     def set_enabled(self, on: bool) -> bool:
         self.enabled = on
         if not on:
             self.generation += 1
             if self.proc is not None and self.proc.returncode is None:
-                self.proc.kill()  # a call already running stops too
+                kill_tree(self.proc)  # a call already running stops too
         log.info("claude_switch", enabled=on)
         return save_switch(self.state_file, on)
 
@@ -596,7 +698,7 @@ class ClaudeBridge(commands.Cog):
             return [m.guild]
         return [g for g in self.bot.guilds if g.id in self.managed]
 
-    async def ask_claude(self, m: discord.Message, text: str) -> dict:
+    async def ask_claude(self, m: discord.Message, text: str, gen: int | None = None) -> dict:
         guilds = self.target_guilds(m)
         snapshot = "\n\n".join(guild_snapshot(g) for g in guilds) or "(no server context)"
         recent = await self.journal_context(guilds)
@@ -614,7 +716,7 @@ class ClaudeBridge(commands.Cog):
         )
         # In a server channel the reply is public: no tools, so nothing local can leak.
         tools = "" if m.guild else "Read,Grep,Glob"
-        data = await self.run_claude(system, text, session_key=m.channel.id, tools=tools)
+        data = await self.run_claude(system, text, session_key=m.channel.id, tools=tools, gen=gen)
         return normalise_plan(data)
 
     async def journal_context(self, guilds) -> str:
@@ -659,7 +761,12 @@ class ClaudeBridge(commands.Cog):
         ]
 
     async def run_claude(
-        self, system: str, text: str, session_key: int | None, tools: str = "Read,Grep,Glob"
+        self,
+        system: str,
+        text: str,
+        session_key: int | None,
+        tools: str = "Read,Grep,Glob",
+        gen: int | None = None,
     ) -> dict:
         """One headless Claude call. `session_key` resumes the conversation for that key."""
         env = claude_env(os.environ)
@@ -671,6 +778,9 @@ class ClaudeBridge(commands.Cog):
         cmd = self.claude_cmd(sys_file, tools)
         try:
             async with self.lock:
+                # A call queued behind another may find the bridge turned off meanwhile.
+                if not self.enabled or (gen is not None and gen != self.generation):
+                    raise RuntimeError("the Claude bridge was turned off")
                 sid = self.sessions.get(session_key) if session_key is not None else None
                 if sid:
                     cmd += ["--resume", sid]
@@ -688,7 +798,7 @@ class ClaudeBridge(commands.Cog):
                     )
                 finally:
                     if proc.returncode is None:
-                        proc.kill()
+                        kill_tree(proc)
                 if proc.returncode != 0:
                     raise RuntimeError(
                         err.decode(errors="replace")[-400:] or f"exit {proc.returncode}"
@@ -700,14 +810,15 @@ class ClaudeBridge(commands.Cog):
             os.unlink(sys_file)
         return data if isinstance(data, dict) else {"result": str(data)}
 
-    async def deliver(self, m: discord.Message, plan: dict):
+    async def deliver(self, m: discord.Message, plan: dict, gen: int | None = None):
         none = discord.AllowedMentions.none()
+        gen = self.generation if gen is None else gen
         reply = plan["reply"].strip() or "(no reply)"
         actions = list(plan["actions"])
         if not actions:
             await m.reply(reply[:1990], mention_author=False, allowed_mentions=none)
             return
-        if not self.enabled:  # turned off while the call was running
+        if not self.enabled or gen != self.generation:  # turned off during the call
             await m.reply(
                 f"{reply[:1500]}\n\nThe Claude bridge is off, so the plan was dropped.",
                 mention_author=False,
@@ -733,8 +844,17 @@ class ClaudeBridge(commands.Cog):
             )
             return
         steps = "\n".join(f"{i}. {self.describe(a)}" for i, a in enumerate(pinned, 1))
-        shown_reply = discord.utils.escape_markdown(reply[:600])
-        body = f"{shown_reply}\n\nPlan for {guild.name} ({len(pinned)} steps):\n{steps}"
+        # The reply on one line, escaped, so it can't draw a fake plan above the real one.
+        shown_reply = discord.utils.escape_markdown(" ".join(reply[:600].split()))
+        gname = discord.utils.escape_markdown(clean(guild.name))
+        body = f"{shown_reply}\n\nPlan for {gname} ({len(pinned)} steps):\n{steps}"
+        if gen != self.generation or not self.enabled:  # off while checking the steps
+            await m.reply(
+                "The Claude bridge was turned off, so the plan was dropped.",
+                mention_author=False,
+                allowed_mentions=none,
+            )
+            return
         if len(body) > 2000:
             # Never approve steps that weren't shown in full: refuse instead of cutting.
             await m.reply(
@@ -746,7 +866,7 @@ class ClaudeBridge(commands.Cog):
             return
         await m.reply(
             body,
-            view=ApproveView(self, Pending(guild.id, pinned, generation=self.generation)),
+            view=ApproveView(self, Pending(guild.id, pinned, generation=gen)),
             mention_author=False,
             allowed_mentions=none,
         )
@@ -754,7 +874,7 @@ class ClaudeBridge(commands.Cog):
     def resolve_guild(self, m: discord.Message, name: str | None) -> discord.Guild | None:
         """The server a plan is for: the message's own server, else by name.
 
-        An exact name wins; otherwise the name must match exactly one server.
+        The name must match exactly one server, ignoring case.
         A match that isn't managed is still returned, so the reply can say so.
         """
         if m.guild:
@@ -763,10 +883,7 @@ class ClaudeBridge(commands.Cog):
         if name:
             key = name.strip().lower()
             exact = [g for g in self.bot.guilds if g.name.lower() == key]
-            if len(exact) == 1:
-                return exact[0]
-            part = [g for g in self.bot.guilds if key in g.name.lower()]
-            return part[0] if len(part) == 1 else None
+            return exact[0] if len(exact) == 1 else None
         return cands[0] if len(cands) == 1 else None
 
     @staticmethod
@@ -862,6 +979,7 @@ class ClaudeBridge(commands.Cog):
         missing = [k for k in ACTIONS[a["op"]] if not a.get(k)]
         if missing:
             raise ValueError(f"missing {', '.join(missing)}")
+        check_types(a)
         ids: dict[str, object] = {}
         op = a["op"]
         top = self._me_top(g)
@@ -873,7 +991,10 @@ class ClaudeBridge(commands.Cog):
         if a.get("category"):
             ids["category"] = self.category(g, a["category"]).id
         if "role" in a:
-            ids["role"] = self.safe_role(g, a["role"]).id
+            r = self.safe_role(g, a["role"])
+            if op in ("remove_member_role", "delete_role"):
+                check_not_restricting(g, r)
+            ids["role"] = r.id
         if "member" in a:
             ids["member"] = (await self.member(g, a["member"])).id
         if op == "set_channel_permissions":
@@ -883,6 +1004,7 @@ class ClaudeBridge(commands.Cog):
             if t.is_default() and a.get("allow"):
                 raise PermissionError("plans may only deny permissions to @everyone")
             check_overwrite_target(t, top)
+            check_not_opening_private(g, c, t, a.get("allow") or [])
             ids["target"] = t.id
         if op == "create_text_channel" and a.get("private_to_roles"):
             roles = [self.role(g, r) for r in a["private_to_roles"]]
@@ -1034,7 +1156,9 @@ class ClaudeBridge(commands.Cog):
         await r.edit(**self.role_kw(a, base=r.permissions), reason="Approved Claude plan")
 
     async def op_delete_role(self, g, a):
-        await self.pinned_role(g, a).delete(reason="Approved Claude plan")
+        r = self.pinned_role(g, a)
+        check_not_restricting(g, r)
+        await r.delete(reason="Approved Claude plan")
 
     async def op_set_channel_permissions(self, g, a):
         allow = check_grantable(a.get("allow"))
@@ -1046,6 +1170,7 @@ class ClaudeBridge(commands.Cog):
         if t.is_default() and allow:
             raise PermissionError("plans may only deny permissions to @everyone")
         check_overwrite_target(t, self._me_top(g))
+        check_not_opening_private(g, c, t, allow)
         ow = c.overwrites_for(t)
         for n in allow:
             setattr(ow, n, True)
@@ -1059,6 +1184,7 @@ class ClaudeBridge(commands.Cog):
 
     async def op_remove_member_role(self, g, a):
         r = self.pinned_role(g, a)
+        check_not_restricting(g, r)
         await (await self.pinned_member(g, a)).remove_roles(r, reason="Approved Claude plan")
 
     async def op_send_message(self, g, a):
