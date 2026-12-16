@@ -126,9 +126,12 @@ def test_export_lists_every_overwrite_it_cannot_express():
         },
     )
     text = bp.export(snap)
-    assert "# Left out: #news: @everyone deny add_reactions" in text
-    assert "# Left out: #news: Staff allow send_messages, deny attach_files" in text
-    assert "NSFW, slowmode" in text
+    news = bp.parse(text).channels[0]
+    assert news.deny_everyone == ["add_reactions"]  # copied, not lost
+    assert "#news: Staff allow send_messages (the copy is stricter)" in text
+    assert "#news: Staff deny attach_files (can't be copied, so the copy is made private)" in text
+    assert news.private  # fails closed
+    assert "slowmode" in text
     assert bp.parse(text).channels[0].read_only  # the part it can express is kept
 
 

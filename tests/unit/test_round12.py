@@ -104,7 +104,7 @@ def test_export_lists_a_category_send_deny_and_bot_view_allows():
         ),
     }
     text = bp.export(tb.snapshot(roles=roles, channels=chans))
-    assert "#Announcements: @everyone deny send_messages" in text
+    assert bp.parse(text).categories[0].deny_everyone == ["send_messages"]  # copied, not lost
     assert "the bot role MEE6 may see it" in text
     assert "voice user limit and bitrate" in text
 

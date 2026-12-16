@@ -156,7 +156,7 @@ def test_copy_from_and_yaml_show_what_export_left_out():
         for ln in text.splitlines()
         if ln.startswith(("# Left out:", "# Not covered"))
     ]
-    assert any("one member" in ln for ln in lines) and any("NSFW" in ln for ln in lines)
+    assert any("one member" in ln for ln in lines) and any("slowmode" in ln for ln in lines)
 
 
 async def test_left_out_lines_reach_the_plan_notes(tmp_path):
@@ -199,7 +199,7 @@ def test_voice_send_denies_are_listed_as_left_out():
             )
         }
     )
-    assert "#talk: @everyone deny send_messages" in bp.export(snap)
+    assert bp.parse(bp.export(snap)).channels[0].deny_everyone == ["send_messages"]
 
 
 async def test_status_on_a_full_length_plan_goes_in_a_followup(tmp_path):

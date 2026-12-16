@@ -53,6 +53,7 @@ def take(g) -> Snapshot:
             "category": str(cat.id) if cat else None,
             "position": getattr(c, "position", 0),
             "topic": getattr(c, "topic", None),
+            "nsfw": bool(getattr(c, "nsfw", False)),
             "overwrites": _overwrites(c),
         }
     return {

@@ -113,6 +113,7 @@ KEYS = {
         "private",
         "private_to_roles",
         "own_permissions",
+        "nsfw",
     },
     "create_voice_channel": {"name", "category", "private", "private_to_roles", "own_permissions"},
     "edit_channel": {"channel", "name", "topic", "category", "position"},
@@ -393,7 +394,7 @@ def check_grantable(names) -> list[str]:
     return out
 
 
-BOOL_KEYS = ("hoist", "mentionable", "private", "own_permissions")
+BOOL_KEYS = ("hoist", "mentionable", "private", "own_permissions", "nsfw")
 LIST_KEYS = ("permissions", "grant", "revoke", "allow", "deny", "private_to_roles")
 
 
@@ -1645,6 +1646,8 @@ class ClaudeBridge(commands.Cog):
                 out.append(f"starts with {a['category']}'s permissions")
         elif op == "send_message":
             out.append("posts publicly; undo deletes it")
+        if op == "create_text_channel" and a.get("nsfw"):
+            out.append("age-restricted (NSFW)")
         elif op == "schedule_post":
             when = show_when(datetime.fromisoformat(a["_at"]))
             rep_ = f", then every {a['every']}" if a.get("every") else ""
@@ -1868,6 +1871,7 @@ class ClaudeBridge(commands.Cog):
             a["name"],
             category=cat,
             topic=a.get("topic"),
+            nsfw=bool(a.get("nsfw", False)),
             overwrites=ow,
             reason="Approved Claude plan",
         )
