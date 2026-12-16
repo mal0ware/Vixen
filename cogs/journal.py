@@ -11,8 +11,10 @@ Architect phase 1, read-only. Nothing here changes a server.
 - Takes a layout snapshot (roles, channels, permissions) once a day, and 30
   seconds after the last channel or role change (a reorder fires many updates;
   only one snapshot follows). A snapshot is stored only when something differs.
-- Privacy: a deleted message's text is dropped at once; other message text is
-  dropped after JOURNAL_KEEP_DAYS. Rows (counts) and events are deleted after
+- Privacy: message text isn't stored at all unless JOURNAL_KEEP_TEXT is on
+  (the reports only count messages). When it is, a deleted message's text is
+  dropped at once, an edit never brings text back, and the rest is dropped
+  after JOURNAL_KEEP_DAYS. Rows (counts) and events are deleted after
   JOURNAL_RETAIN_DAYS; one snapshot older than that is kept as a baseline.
 - `!changes [days]` (owner only): what changed, always sent by DM, because it
   names private channels and permissions.
@@ -39,6 +41,7 @@ log = get_logger(__name__)
 REPORT_DAYS_MAX = 90
 QUEUE_MAX = 2000  # pending writes; beyond this, new ones are dropped
 BATCH_MAX = 200
+BATCH_TIMEOUT = 30.0  # seconds a batch may take before it's given up (hung connection)
 SNAPSHOT_DELAY = 30.0  # seconds after the last layout change
 REPORT_TIMEOUT = 5.0  # seconds the Claude bridge waits for the report
 
@@ -92,6 +95,7 @@ def role_changes(before, after) -> list[str]:
 
 
 class Journal(commands.Cog):
+    keep_text = False
     queue: asyncio.Queue | None = None
     worker: asyncio.Task | None = None
     dropped = 0
@@ -102,6 +106,7 @@ class Journal(commands.Cog):
         self.owner_id = int(s.owner_user_id or 0)
         self.watched = parse_ids(s.journal_guilds or s.claude_managed_guilds)
         self.keep_days = max(1, int(s.journal_keep_days))
+        self.keep_text = bool(s.journal_keep_text)
         self.retain_days = max(self.keep_days, int(s.journal_retain_days))
         self.pending_snaps: dict[int, asyncio.TimerHandle] = {}
 
@@ -141,18 +146,21 @@ class Journal(commands.Cog):
             while len(batch) < BATCH_MAX and not self.queue.empty():
                 batch.append(self.queue.get_nowait())
             try:
-                async with get_session() as s:
-                    for what, fn in batch:
-                        try:
-                            async with s.begin_nested():
-                                await fn(s)
-                        except Exception:
-                            log.exception("journal_write_failed", what=what)
+                await asyncio.wait_for(self._save(batch), timeout=BATCH_TIMEOUT)
             except Exception:
                 log.exception("journal_batch_failed", size=len(batch))
             finally:
                 for _ in batch:
                     self.queue.task_done()
+
+    async def _save(self, batch) -> None:
+        async with get_session() as s:
+            for what, fn in batch:
+                try:
+                    async with s.begin_nested():
+                        await fn(s)
+                except Exception:
+                    log.exception("journal_write_failed", what=what)
 
     async def flush(self) -> None:
         """Wait until every queued write is done (tests, shutdown)."""
@@ -192,7 +200,7 @@ class Journal(commands.Cog):
             author_id=m.author.id,
             author_bot=m.author.bot,
             created_at=m.created_at,
-            content=m.content,
+            content=m.content if self.keep_text else None,
         )
         self._write("message", lambda s: js.record_message(s, **row))
 

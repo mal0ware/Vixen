@@ -213,11 +213,11 @@ async def test_undo_send_deletes_only_vixens_message(tmp_path):
             {
                 "op": "delete_message",
                 "channel": "general",
-                "message": 4242,
                 "_undo": True,
                 "_ids": {"channel": general.id, "message": 4242},
             }
         ],
+        99,
     )
     _, out = await undo(cog)
     assert "FAILED" in out[0]
@@ -284,12 +284,13 @@ async def test_undo_never_restores_a_power(tmp_path):
                 "op": "restore_overwrite",
                 "channel": "general",
                 "target": "Member",
-                "allow": discord.Permissions(manage_messages=True).value,
-                "deny": 0,
+                "_before": [discord.Permissions(manage_messages=True).value, 0],
+                "_after": [0, 0],
                 "_undo": True,
                 "_ids": {"channel": g.channels[3].id, "target": member.id},
             }
         ],
+        99,
     )
     _, out = await undo(cog)
     assert "FAILED" in out[0] and g.channels[3].calls == []

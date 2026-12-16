@@ -56,6 +56,8 @@ class Settings(BaseSettings):
     # Servers to record. Empty means the Claude-managed servers. Others are never recorded.
     journal_guilds: str = Field("", description="Comma-separated server IDs to journal")
     journal_keep_days: int = Field(30, description="Days message text is kept")
+    # Off by default: the reports use counts only, so message text isn't needed.
+    journal_keep_text: bool = Field(False, description="Store message text in the journal")
     journal_retain_days: int = Field(90, description="Days message rows and events are kept")
 
     # --- Local chat for everyone else (services/local_chat.py). Off by default. ---

@@ -131,6 +131,7 @@ async def test_full_queue_drops_instead_of_growing(maker):
 
 async def test_link_preview_updates_are_not_edits(maker):
     cog = make_cog()
+    cog.keep_text = True
     await cog.on_message(message(WATCHED, 1, text="see https://x"))
     p = SimpleNamespace(guild_id=WATCHED, channel_id=11, message_id=1, data={"content": "x"})
     await cog.on_raw_message_edit(p)  # no edited_timestamp: an embed unfurl
@@ -284,3 +285,51 @@ def test_chunks_fit_discord():
 
 def test_parse_ids():
     assert jc.parse_ids(" 1, 2,x,") == {1, 2}
+
+
+async def test_text_is_not_stored_by_default(maker):
+    cog = make_cog()
+    await cog.on_message(message(WATCHED, 1, text="private words"))
+    p = SimpleNamespace(
+        guild_id=WATCHED,
+        channel_id=11,
+        message_id=1,
+        data={"content": "edited words", "edited_timestamp": "2026-12-17T00:00:00"},
+    )
+    await cog.on_raw_message_edit(p)
+    await cog.flush()
+    async with maker() as s:
+        row = await s.get(JournalMessage, 1)
+    assert row.content is None  # neither the message nor the edit brought text in
+    assert await count(maker, JournalEvent) == 1  # the edit itself is still logged
+
+
+async def test_edit_after_delete_brings_no_text_back(maker):
+    cog = make_cog()
+    cog.keep_text = True
+    await cog.on_message(message(WATCHED, 1, text="regret"))
+    await cog.on_raw_message_delete(SimpleNamespace(guild_id=WATCHED, channel_id=11, message_id=1))
+    p = SimpleNamespace(
+        guild_id=WATCHED,
+        channel_id=11,
+        message_id=1,
+        data={"content": "regret again", "edited_timestamp": "2026-12-17T00:00:00"},
+    )
+    await cog.on_raw_message_edit(p)
+    await cog.flush()
+    async with maker() as s:
+        assert (await s.get(JournalMessage, 1)).content is None
+
+
+async def test_hung_batch_is_given_up(monkeypatch):
+    cog = make_cog()
+    monkeypatch.setattr(jc, "BATCH_TIMEOUT", 0.05)
+
+    @asynccontextmanager
+    async def hung():
+        await asyncio.sleep(10)
+        yield None
+
+    monkeypatch.setattr(jc, "get_session", hung)
+    await cog.on_message(message(WATCHED, 1))
+    await asyncio.wait_for(cog.flush(), 2)  # returns: the batch timed out and was dropped

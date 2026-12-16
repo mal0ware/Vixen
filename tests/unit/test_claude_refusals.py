@@ -45,6 +45,11 @@ class FakeRole:
 
     async def edit(self, **kw):
         self.calls.append(("edit", kw))
+        for k, v in kw.items():  # like Discord: the role now has the new values
+            if k in ("name", "hoist", "mentionable", "permissions"):
+                setattr(self, k, v)
+            elif k == "colour":
+                self.color = v
 
     async def delete(self, **kw):
         self.calls.append(("delete", kw))
@@ -64,6 +69,10 @@ class FakeChannel:
 
     async def set_permissions(self, target, **kw):
         self.calls.append(("set_permissions", target, kw))
+        if kw.get("overwrite") is None:
+            self.overwrites.pop(target, None)
+        else:
+            self.overwrites[target] = kw["overwrite"]
 
     async def send(self, content, **kw):
         self.calls.append(("send", content, kw))
@@ -1108,14 +1117,15 @@ async def test_restricting_roles_cannot_be_taken_away(tmp_path, op):
     assert "FAILED" in out[0] and "undoes moderation" in out[0]
 
 
-async def test_restricting_role_can_still_be_given(tmp_path):
+async def test_restricting_role_cannot_be_given_either(tmp_path):
+    """Giving a Muted role is moderation too (review round 4)."""
     cog = make_cog(tmp_path)
     g = cog.bot.guilds[0]
     g.channels[3].overwrites[role_named(g, "Member")] = discord.PermissionOverwrite(
         send_messages=False
     )
     out = await run(cog, [{"op": "add_member_role", "member": "5", "role": "Member"}])
-    assert out[0].startswith("1. ok")
+    assert "FAILED" in out[0] and "undoes moderation" in out[0]
 
 
 async def test_private_channel_cannot_be_opened_to_a_new_role(tmp_path):

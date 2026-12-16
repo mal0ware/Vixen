@@ -30,7 +30,7 @@ async def record_message(
     author_id: int,
     author_bot: bool,
     created_at: datetime,
-    content: str,
+    content: str | None,
 ) -> None:
     """Store a message once; a second call for the same ID does nothing."""
     if await s.get(JournalMessage, message_id) is not None:
@@ -57,8 +57,11 @@ async def record_edit(
     if row is None:
         return None
     before = row.content
-    row.content = content
     row.edited_at = _now(now)
+    # Never bring text back: not for a deleted message, nor one whose text was
+    # dropped (too old, or text isn't kept at all).
+    if row.content is not None and not row.deleted:
+        row.content = content
     await s.flush()
     return before
 
