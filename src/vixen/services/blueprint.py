@@ -527,9 +527,10 @@ def compile_plan(
         if p in target_everyone and p not in SERVER_ONLY and p != "read_messages"
     ]
     if server_only:
-        notes.append(
+        notes.insert(
+            0,
             f"@everyone here has {', '.join(server_only)}, the blueprint's doesn't; those are "
-            "server-wide only, so change @everyone's server permissions by hand"
+            "server-wide only, so change @everyone's server permissions by hand",
         )
     holders: dict[str, list[str]] = {}
     for r in bp.roles:
@@ -991,7 +992,13 @@ def export(snap: dict) -> str:
                 if role and not role["managed"]:
                     out.append(role["name"])
                 elif role:
-                    left_out.append(f"#{c['name']}: hidden from the bot role {role['name']}")
+                    # A bot's role can't be named in a blueprint: keep it out by making the
+                    # copy private to nobody but Vixen and admins.
+                    c["_lock"] = True
+                    left_out.append(
+                        f"#{c['name']}: hidden from the bot role {role['name']}, so the copy is "
+                        "private to nobody but Vixen and admins (stricter)"
+                    )
             if kind == "role" and rid != everyone_id and "read_messages" in pair["allow"]:
                 role = snap["roles"].get(rid)
                 if role and role["managed"]:

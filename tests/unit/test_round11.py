@@ -87,7 +87,9 @@ def test_bot_role_view_deny_is_listed():
     chans = {
         "11": tb.ch("private-log", overwrites={"role:2": {"allow": [], "deny": ["read_messages"]}})
     }
-    assert "hidden from the bot role MEE6" in bp.export(tb.snapshot(roles=roles, channels=chans))
+    text = bp.export(tb.snapshot(roles=roles, channels=chans))
+    assert "hidden from the bot role MEE6" in text
+    assert bp.parse(text).channels[0].private  # fails closed: the bot isn't let in
 
 
 async def test_undo_of_a_move_whose_old_category_is_gone_leaves_it(tmp_path):
