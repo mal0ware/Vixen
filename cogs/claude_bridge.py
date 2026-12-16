@@ -2220,7 +2220,7 @@ class ClaudeBridge(commands.Cog):
     async def op_delete_created(self, g, a):
         oid = a["_ids"]["target"]
         if a["kind"] == "role":
-            r = g.get_role(oid)
+            r = self.get_role(g, oid)  # also finds roles Discord hasn't cached yet
             if r is None:
                 raise LookupError(f"role {a['name']!r} is already gone")
             check_role_safe(r, self._me_top(g), g)  # it may have gained power since

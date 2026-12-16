@@ -52,7 +52,15 @@ MAX_NAME = 100
 MAX_TOPIC = 1024
 
 ROLE_KEYS = {"name", "color", "hoist", "mentionable", "permissions"}
-CATEGORY_KEYS = {"name", "private", "private_to", "hidden_from", "deny_everyone", "channels"}
+CATEGORY_KEYS = {
+    "name",
+    "private",
+    "private_to",
+    "hidden_from",
+    "deny_everyone",
+    "deny_roles",
+    "channels",
+}
 CHANNEL_KEYS = {
     "name",
     "type",
@@ -62,6 +70,7 @@ CHANNEL_KEYS = {
     "private_to",
     "hidden_from",
     "deny_everyone",
+    "deny_roles",
     "nsfw",
 }
 TOP_KEYS = {"name", "roles", "categories", "channels", "everyone_lacks"}
@@ -103,6 +112,7 @@ class Channel:
     private: bool = False
     hidden_from: list[str] = field(default_factory=list)
     deny_everyone: list[str] = field(default_factory=list)
+    deny_roles: dict[str, list[str]] = field(default_factory=dict)
     nsfw: bool = False
 
 
@@ -113,6 +123,7 @@ class Category:
     private: bool = False
     hidden_from: list[str] = field(default_factory=list)
     deny_everyone: list[str] = field(default_factory=list)
+    deny_roles: dict[str, list[str]] = field(default_factory=dict)
     channels: list[Channel] = field(default_factory=list)
 
 
@@ -182,6 +193,20 @@ def _names(v: Any, where: str) -> list[str]:
     return [x.strip() for x in v]
 
 
+def _role_denies(v: Any, where: str) -> dict[str, list[str]]:
+    """deny_roles: {RoleName: [permission, ...]}, names in one spelling."""
+    if v is None:
+        return {}
+    if not isinstance(v, dict):
+        raise BlueprintError(f"{where}: must map role names to lists of permissions")
+    out = {}
+    for role, perms in v.items():
+        if not isinstance(role, str) or not role.strip():
+            raise BlueprintError(f"{where}: role names must be text")
+        out[role.strip()] = [canonical(n, f"{where}.{role}") for n in _names(perms, where)]
+    return out
+
+
 def _channel(d: Any, where: str) -> Channel:
     d = _keys(d, CHANNEL_KEYS, where)
     kind = d.get("type", "text")
@@ -200,6 +225,7 @@ def _channel(d: Any, where: str) -> Channel:
             for n in _names(d.get("deny_everyone"), f"{where}.deny_everyone")
         ],
         nsfw=_bool(d.get("nsfw", False), f"{where}.nsfw"),
+        deny_roles=_role_denies(d.get("deny_roles"), f"{where}.deny_roles"),
     )
     if set(ch.deny_everyone) & {"view_channel", "read_messages"}:
         ch.private = True  # hiding from @everyone is what private means
@@ -253,6 +279,7 @@ def parse(text: str) -> Blueprint:
                     canonical(n, f"{w}.deny_everyone")
                     for n in _names(c.get("deny_everyone"), f"{w}.deny_everyone")
                 ],
+                deny_roles=_role_denies(c.get("deny_roles"), f"{w}.deny_roles"),
                 channels=[
                     _channel(x, f"{w}.channels[{j}]") for j, x in enumerate(c.get("channels") or [])
                 ],
@@ -510,8 +537,26 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
             + "; existing channels and @everyone's server permissions are left as they are"
         )
 
+    def role_deny_steps(name: str, ref: int, denies: dict[str, list[str]]) -> None:
+        for role, perms in denies.items():
+            (role,) = check_roles([role], f"{name} deny_roles") or (None,)
+            if role is None or not perms:
+                continue
+            actions.append(
+                {
+                    "op": "set_channel_permissions",
+                    "channel": name,
+                    "ref_step": ref,
+                    "target": role,
+                    "deny": list(perms),
+                }
+            )
+
     def everyday_steps(
-        name: str, ref: int, kept_denied: set[str] | frozenset = frozenset()
+        name: str,
+        ref: int,
+        kept_denied: set[str] | frozenset = frozenset(),
+        role_denied: dict[str, list[str]] | None = None,
     ) -> None:
         """The blueprint's @everyone lacks some everyday permissions: deny them here, and
         give them back to the roles that hold them."""
@@ -529,7 +574,11 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
         for role, perms in holders.items():
             # A role allow beats an @everyone deny on the same channel, so never give back
             # what this channel denies to everyone (read_only, deny_everyone).
-            give = [p for p in perms if p not in kept_denied]
+            give = [
+                p
+                for p in perms
+                if p not in kept_denied and p not in (role_denied or {}).get(role, [])
+            ]
             if not give:
                 continue
             actions.append(
@@ -603,7 +652,11 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
             # cache, which may not have the category's hide or denies yet.
             hidden = sorted(set(hidden) | set(cat.hidden_from))
             wanted_deny += [n for n in cat.deny_everyone if n not in wanted_deny]
-        odd_hidden = [n for n in hidden if odd_name(n)]
+        role_deny = {k: list(v) for k, v in ch.deny_roles.items()}
+        if cat is not None:
+            for k, v in cat.deny_roles.items():
+                role_deny[k] = list(dict.fromkeys([*role_deny.get(k, []), *v]))
+        odd_hidden = [n for n in [*hidden, *role_deny] if odd_name(n)]
         if odd_hidden:
             notes.append(
                 f"#{ch.name} skipped: it should be hidden from {', '.join(odd_hidden)}, whose "
@@ -655,10 +708,12 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
         ref = len(actions)
         if hidden:
             hide_steps(ch.name, hidden, ref)
+        role_deny_steps(ch.name, ref, role_deny)
         everyday_steps(
             ch.name,
             ref,
             set(wanted_deny) | ({"send_messages"} if ch.read_only else set()),
+            role_deny,
         )
         deny = list(wanted_deny)
         if ch.read_only and "send_messages" not in deny:
@@ -718,9 +773,10 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
                         a["private_to_roles"] = kept
             actions.append(a)
             ref = len(actions)
-            everyday_steps(c.name, ref, set(c.deny_everyone))
+            everyday_steps(c.name, ref, set(c.deny_everyone), c.deny_roles)
             if c.hidden_from:
                 hide_steps(c.name, c.hidden_from, ref)
+            role_deny_steps(c.name, ref, c.deny_roles)
             if c.deny_everyone:
                 actions.append(
                     {
@@ -777,10 +833,6 @@ def export(snap: dict) -> str:
             if kind == "role" and rid != everyone_id and "read_messages" in pair["allow"]:
                 role = snap["roles"].get(rid)
                 if role and not role["managed"]:
-                    if set(pair["deny"]) - {"read_messages"}:
-                        # It may see the channel but not do everything there; a blueprint
-                        # can't say that, so the copy leaves it out of who can see it.
-                        continue
                     out.append(role["name"])
         return sorted(out)
 
@@ -789,7 +841,7 @@ def export(snap: dict) -> str:
     def hidden_from(c: dict) -> list[str]:
         """Roles hidden from `c`. Also fills c["_deny_everyone"] and c["_lock"] (a role
         deny the blueprint can't express: the copy is made private instead of open)."""
-        c["_deny_everyone"], c["_lock"] = [], False
+        c["_deny_everyone"], c["_lock"], c["_deny_roles"] = [], False, {}
         out = []
         for key, pair in c.get("overwrites", {}).items():
             kind, _, rid = key.partition(":")
@@ -825,11 +877,14 @@ def export(snap: dict) -> str:
                         f"#{c['name']}: {who} allow {', '.join(sorted(allow))} "
                         "(the copy is stricter)"
                     )
-                if deny:
+                role = snap["roles"].get(rid, {})
+                if deny and not role.get("managed"):
+                    c["_deny_roles"][who] = sorted(deny)  # copied as deny_roles
+                elif deny:
                     c["_lock"] = True
                     left_out.append(
-                        f"#{c['name']}: {who} deny {', '.join(sorted(deny))} can't be copied, "
-                        f"so the copy is private and {who} is left out of who can see it"
+                        f"#{c['name']}: the bot role {who} deny {', '.join(sorted(deny))} "
+                        "can't be copied, so the copy is private to nobody but Vixen and admins"
                     )
         return sorted(set(out))
 
@@ -847,11 +902,13 @@ def export(snap: dict) -> str:
         h = hidden_from(c)
         if _hidden(snap, c) or c["_lock"]:
             d["private"] = True
-            p = private_to(c) if _hidden(snap, c) else []
+            p = private_to(c) if _hidden(snap, c) and not c["_lock"] else []
             if p:
                 d["private_to"] = p
         if h:
             d["hidden_from"] = h
+        if c["_deny_roles"]:
+            d["deny_roles"] = c["_deny_roles"]
         de = [n for n in c["_deny_everyone"] if not (n == "send_messages" and d.get("read_only"))]
         if de:
             d["deny_everyone"] = de
@@ -866,13 +923,15 @@ def export(snap: dict) -> str:
         h = hidden_from(c)
         if _hidden(snap, c) or c["_lock"]:
             d["private"] = True
-            p = private_to(c) if _hidden(snap, c) else []
+            p = private_to(c) if _hidden(snap, c) and not c["_lock"] else []
             if p:
                 d["private_to"] = p
         if h:
             d["hidden_from"] = h
         if c["_deny_everyone"]:
             d["deny_everyone"] = c["_deny_everyone"]
+        if c["_deny_roles"]:
+            d["deny_roles"] = c["_deny_roles"]
         d["channels"] = [
             channel(x) for _, x in by_pos if x["category"] == cid and x["type"] in ("text", "voice")
         ]

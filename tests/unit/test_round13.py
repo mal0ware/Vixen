@@ -97,7 +97,7 @@ async def test_nsfw_reaches_discord_and_the_preview(tmp_path):
     assert made["nsfw"] is True
 
 
-def test_a_role_deny_that_cannot_be_copied_makes_the_copy_private():
+def test_a_role_deny_is_copied_exactly():
     snap = tb.snapshot(
         roles={"2": STAFF},
         channels={
@@ -105,4 +105,11 @@ def test_a_role_deny_that_cannot_be_copied_makes_the_copy_private():
         },
     )
     steps = round_trip(snap).actions
-    assert steps[0]["private"] is True
+    assert "private" not in steps[0]
+    assert {
+        "op": "set_channel_permissions",
+        "channel": "ops",
+        "ref_step": 1,
+        "target": "Staff",
+        "deny": ["send_messages"],
+    } in steps

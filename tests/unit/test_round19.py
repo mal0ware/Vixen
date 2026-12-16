@@ -29,10 +29,17 @@ def test_private_channel_role_with_other_denies_is_left_out():
     snap = tb.snapshot(roles={"2": STAFF}, channels={"11": tb.ch("mod-log", overwrites=MODLOG)})
     text = bp.export(snap)
     ch = bp.parse(text).channels[0]
-    assert ch.private and ch.private_to == []
-    assert "Staff is left out of who can see it" in text
+    # Staff still sees it, and its Send deny comes along: the same as the source.
+    assert ch.private and ch.private_to == ["Staff"]
+    assert ch.deny_roles == {"Staff": ["send_messages"]}
     steps = bp.compile_plan(bp.parse(text), tb.snapshot(roles=snap["roles"])).actions
-    assert "private_to_roles" not in steps[0]
+    assert {
+        "op": "set_channel_permissions",
+        "channel": "mod-log",
+        "ref_step": 1,
+        "target": "Staff",
+        "deny": ["send_messages"],
+    } in steps
 
 
 def test_same_for_a_category():
@@ -44,7 +51,8 @@ def test_same_for_a_category():
         },
     )
     b = bp.parse(bp.export(snap))
-    assert b.categories[0].private and b.categories[0].private_to == []
+    assert b.categories[0].private_to == ["Staff"]
+    assert b.categories[0].deny_roles == {"Staff": ["send_messages"]}
 
 
 async def test_vixen_keeps_view_on_channels_it_makes_with_own_permissions(tmp_path):
