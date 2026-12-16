@@ -145,3 +145,62 @@ def test_copy_is_never_more_open_for_anyone(everyone_kind, channel_kind):
                 f"{channel_kind}/{everyone_kind}: a member with {member or 'no roles'} "
                 f"gains {sorted(extra)} in the copy"
             )
+
+
+# ---------------------------------------------------------------- channels inside categories
+
+PRIV_STAFF = {"@everyone": (set(), {"read_messages"}), "Staff": ({"read_messages"}, set())}
+MUTED = {"Muted": (set(), {"send_messages"})}
+CATEGORY_CASES = {
+    "private_cat_synced": (PRIV_STAFF, PRIV_STAFF),
+    "private_cat_unsynced_hides_member": (PRIV_STAFF, {"Member": (set(), {"read_messages"})}),
+    "private_cat_muted_synced": ({**PRIV_STAFF, **MUTED}, {**PRIV_STAFF, **MUTED}),
+    "public_cat_muted_synced": (MUTED, MUTED),
+    "read_only_cat_staff_posts": (
+        {"@everyone": (set(), {"send_messages"})},
+        {"@everyone": (set(), {"send_messages"}), "Staff": ({"send_messages"}, set())},
+    ),
+}
+
+
+def category_snapshot(everyone, cat_ows, chan_ows):
+    snap = source_snapshot(everyone, {})
+    ids = {r["name"]: rid for rid, r in snap["roles"].items()}
+
+    def ows(d):
+        out = {}
+        for who, (allow, deny) in d.items():
+            key = "role:1" if who == "@everyone" else f"role:{ids[who]}"
+            out[key] = {"allow": sorted(allow), "deny": sorted(deny)}
+        return out
+
+    snap["channels"] = {
+        "10": tb.ch("Area", "category", overwrites=ows(cat_ows)),
+        "11": tb.ch("room", category="10", position=1, overwrites=ows(chan_ows)),
+    }
+    return snap
+
+
+@pytest.mark.parametrize("everyone_kind", sorted(EVERYONE))
+@pytest.mark.parametrize("case", sorted(CATEGORY_CASES))
+def test_channels_in_categories_are_never_more_open(everyone_kind, case):
+    """The copied channel is modelled at its most open: as if Discord's cache showed none
+    of the category's denies when it was created (it keeps only those, never allows)."""
+    everyone = EVERYONE[everyone_kind]
+    cat_ows, chan_ows = CATEGORY_CASES[case]
+    src = category_snapshot(everyone, cat_ows, chan_ows)
+    target = tb.snapshot()
+    target["roles"]["1"]["perms"] = sorted(FULL)
+    out = bp.compile_plan(bp.parse(bp.export(src)), target, grantable=cb.grantable)
+    copy_ows = copy_overwrites(out.actions)
+    copy_roles = copy_role_perms(out.actions)
+    src_ows = {k: (set(v[0]), set(v[1])) for k, v in chan_ows.items()}
+    for n in range(len(ROLES) + 1):
+        for member in itertools.combinations(ROLES, n):
+            before = effective(member, ROLES, everyone, src_ows)
+            after = effective(member, copy_roles, FULL, copy_ows)
+            extra = after - before
+            assert not extra, (
+                f"{case}/{everyone_kind}: a member with {member or 'no roles'} "
+                f"gains {sorted(extra)} in the copy"
+            )

@@ -1806,6 +1806,10 @@ class ClaudeBridge(commands.Cog):
             stop = self.live_problem(p)
             if stop:
                 out.append(f"Stopped before step {i}: {stop}")
+                if p.blueprint is not None:
+                    # Stopping half way would leave what it made without its restrictions.
+                    out += await self.roll_back(g, inverses)
+                    inverses = []
                 break
             try:
                 op = a.get("op")
@@ -1835,15 +1839,8 @@ class ClaudeBridge(commands.Cog):
                     # Fail closed: a blueprint's later steps restrict what it creates, so a
                     # failure could leave something more open than asked. Stop, and delete
                     # what this plan made.
-                    out.append("Stopped: a blueprint step failed, so what it made is removed.")
-                    for inv in reversed(inverses):
-                        if inv.get("op") != "delete_created":
-                            continue
-                        try:
-                            await self.op_delete_created(g, inv)
-                            out.append(f"removed {inv['kind']} {inv['name']}")
-                        except Exception as e2:
-                            out.append(f"couldn't remove {inv['name']}: {e2}; remove it by hand")
+                    out.append("Stopped: a blueprint step failed.")
+                    out += await self.roll_back(g, inverses)
                     inverses = []
                     break
                 continue
@@ -1860,6 +1857,20 @@ class ClaudeBridge(commands.Cog):
                     inverses[::-1],
                     self.undo_seq,
                 )
+        return out
+
+    async def roll_back(self, g, inverses: list[dict]) -> list[str]:
+        """Delete what a blueprint plan made so far (fail closed). Runs even when the bridge
+        was just turned off: removing what the plan created never opens anything."""
+        out = ["What this blueprint made so far is removed, so nothing is left half done:"]
+        for inv in reversed(inverses):
+            if inv.get("op") != "delete_created":
+                continue
+            try:
+                await self.op_delete_created(g, inv)
+                out.append(f"removed {inv['kind']} {inv['name']}")
+            except Exception as e:
+                out.append(f"couldn't remove {inv['name']}: {e}; remove it by hand")
         return out
 
     def undo_entry(self, guild_id: int, token: int | None = None):

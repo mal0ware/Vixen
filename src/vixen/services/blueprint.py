@@ -94,6 +94,8 @@ SERVER_ONLY = frozenset(
         "view_creator_monetization_analytics",
         "manage_expressions",
         "create_expressions",
+        "create_events",
+        "manage_events",
     }
 )
 
@@ -647,9 +649,21 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
         private, roles_ = ch.private, list(ch.private_to)
         hidden = list(ch.hidden_from)
         if cat is not None and not private and cat.private:
-            private, roles_ = True, list(cat.private_to)  # the category's privacy, made explicit
-            if not ch.private:
-                notes.append(f"#{ch.name} is private like its category {cat.name}")
+            own_hides = list(ch.hidden_from) + [
+                r for r, perms in ch.deny_roles.items() if "read_messages" in perms
+            ]
+            if own_hides:
+                # The category's viewers would get a View allow, and a role allow beats every
+                # role deny: a member with both roles would see what this channel hides.
+                private, roles_ = True, []
+                notes.append(
+                    f"#{ch.name} hides itself from {', '.join(own_hides)}, so it doesn't take "
+                    f"{cat.name}'s viewers: it is private to nobody but Vixen and admins"
+                )
+            else:
+                private, roles_ = True, list(cat.private_to)  # the category's privacy, explicit
+                if not ch.private:
+                    notes.append(f"#{ch.name} is private like its category {cat.name}")
         if lacks_view and not private:
             private = True  # the source hides channels from @everyone server-wide
         wanted_deny = list(ch.deny_everyone)
