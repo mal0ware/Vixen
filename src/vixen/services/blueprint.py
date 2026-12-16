@@ -853,8 +853,23 @@ def export(snap: dict) -> str:
             if kind == "role" and rid != everyone_id and "read_messages" in pair["allow"]:
                 role = snap["roles"].get(rid)
                 if role and not role["managed"]:
-                    out.append(role["name"])
-        return sorted(out)
+                    # A blueprint names roles, so a name gets in only if every role with
+                    # that name could see the channel (stricter when names repeat).
+                    same = [
+                        x
+                        for x, r in snap["roles"].items()
+                        if r["name"].lower() == role["name"].lower() and not r["managed"]
+                    ]
+                    if all(
+                        "read_messages" in ows.get(f"role:{x}", {}).get("allow", []) for x in same
+                    ):
+                        out.append(role["name"])
+                    else:
+                        left_out.append(
+                            f"#{c['name']}: another role named {role['name']} can't see it, so "
+                            "the copy leaves that name out of who can see it (stricter)"
+                        )
+        return sorted(set(out))
 
     left_out: list[str] = []
 
@@ -910,7 +925,9 @@ def export(snap: dict) -> str:
                     )
                 role = snap["roles"].get(rid, {})
                 if deny and not role.get("managed"):
-                    c["_deny_roles"][who] = sorted(deny)  # copied as deny_roles
+                    # Roles that share a name are merged: the copy denies all of their denies.
+                    key = next((k for k in c["_deny_roles"] if k.lower() == str(who).lower()), who)
+                    c["_deny_roles"][key] = sorted(set(c["_deny_roles"].get(key, [])) | deny)
                 elif deny:
                     c["_lock"] = True
                     left_out.append(
