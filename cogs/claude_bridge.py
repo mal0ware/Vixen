@@ -63,19 +63,24 @@ import tempfile
 import time
 import unicodedata
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import discord
 from discord.ext import commands
 
 from vixen.config import get_settings
+from vixen.db import get_session
 from vixen.logging import get_logger
 from vixen.services import blueprint as bpm
+from vixen.services import community_store as cs
+from vixen.services import reminders as rm
 from vixen.services import server_snapshot
 from vixen.services.claude_plan import normalise_plan
 from vixen.services.embeds import has_emoji
 from vixen.services.local_chat import CANNED as CANNED_REPLY
 from vixen.services.local_chat import ChatConfig, LocalChat
+from vixen.services.scheduling import parse_every
 
 log = get_logger(__name__)
 
@@ -92,6 +97,9 @@ ACTIONS = {
     "add_member_role": ["member", "role"],
     "remove_member_role": ["member", "role"],
     "send_message": ["channel", "content"],
+    "schedule_post": ["channel", "content", "at"],  # optional: every (30m, 2h, 1d, 1w)
+    "create_event": ["name", "start"],  # optional: end, channel (voice), location, description
+    "remind_me": ["text", "at"],  # a DM to Mal at that time
 }
 
 # Every key a step may carry. A step with any other key is refused whole, so a
@@ -118,6 +126,9 @@ KEYS = {
     "add_member_role": {"member", "role"},
     "remove_member_role": {"member", "role"},
     "send_message": {"channel", "content"},
+    "schedule_post": {"channel", "content", "at", "every"},
+    "create_event": {"name", "start", "end", "channel", "location", "description"},
+    "remind_me": {"text", "at"},
 }
 
 PLAN_SCHEMA = {
@@ -156,6 +167,8 @@ roles: [{{name: Member, color: "#5865F2", hoist: true, permissions: [send_messag
 categories: [{{name: Info, private_to: [Staff], channels: [{{name: rules, read_only: true}}]}}]
 channels: [{{name: general, topic: Hello}}, {{name: lounge, type: voice}}]
 Vixen only adds what is missing; it never edits or deletes for a blueprint.
+Times ("at", "start", "end") are "in 30m", "in 2h", "in 3d" or ISO 8601 like
+"2026-12-20T18:00Z"; a time without a zone is UTC. "every" is like 1d or 1w.
 Vixen shows your actions to Mal as a plan and runs them only after he approves.
 Servers Vixen may change: {managed}.
 
@@ -242,6 +255,9 @@ ENV_KEEP = (
 # Steps only Vixen builds, to undo an applied plan. Never accepted from Claude:
 # a plan with one of these ops is refused like any op off ACTIONS.
 UNDO_OPS = {
+    "cancel_scheduled_post",
+    "delete_event",
+    "cancel_reminder",
     "delete_created",
     "restore_channel",
     "restore_role",
@@ -568,6 +584,45 @@ def resolve_new(a: dict, created: dict[int, int]) -> dict:
         return a
     new_ids = {k: [one(x) for x in v] if isinstance(v, list) else one(v) for k, v in ids.items()}
     return {**a, "_ids": new_ids}
+
+
+WHEN_MAX = timedelta(days=365)
+IN_RE = re.compile(r"^(?:in\s+)?(\d{1,4})\s*(m|min|mins|h|hr|hrs|d|day|days|w|wk|weeks?)$", re.I)
+
+
+def parse_when(text: str, now: datetime | None = None) -> datetime:
+    """A future UTC time from "in 2h", "30m", "3d" or ISO 8601 (no zone means UTC)."""
+    now = now or datetime.now(UTC)
+    t = str(text).strip()
+    m = IN_RE.match(t)
+    if m:
+        n, unit = int(m.group(1)), m.group(2).lower()[0]
+        delta = {
+            "m": timedelta(minutes=n),
+            "h": timedelta(hours=n),
+            "d": timedelta(days=n),
+            "w": timedelta(weeks=n),
+        }[unit]
+        when = now + delta
+    else:
+        try:
+            when = datetime.fromisoformat(t.replace("Z", "+00:00"))
+        except ValueError:
+            raise ValueError(
+                f"can't read the time {t!r}; use 'in 2h' or 2026-12-20T18:00Z"
+            ) from None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=UTC)
+        when = when.astimezone(UTC)
+    if when < now + timedelta(minutes=1):
+        raise ValueError(f"{t!r} is not in the future")
+    if when > now + WHEN_MAX:
+        raise ValueError(f"{t!r} is more than a year away")
+    return when
+
+
+def show_when(dt: datetime) -> str:
+    return dt.strftime("%Y-%m-%d %H:%M UTC")
 
 
 def is_new(v) -> bool:
@@ -1221,6 +1276,7 @@ class ClaudeBridge(commands.Cog):
                     "delete_channel",
                     "set_channel_permissions",
                     "send_message",
+                    "schedule_post",
                 ):
                     check_channel_editable(g, c)
                 ids["channel"] = c.id
@@ -1263,6 +1319,28 @@ class ClaudeBridge(commands.Cog):
                 pr = self.role(g, name)
                 check_overwrite_target(pr, top)
                 ids["private_to_roles"].append(pr.id)
+        if op == "schedule_post":
+            a["_at"] = parse_when(a["at"]).isoformat()
+            if a.get("every"):
+                parse_every(a["every"])  # raises on nonsense or under 10 minutes
+        if op == "remind_me":
+            a["_at"] = parse_when(a["at"]).isoformat()
+        if op == "create_event":
+            start = parse_when(a["start"])
+            a["_start"] = start.isoformat()
+            if a.get("end"):
+                end = parse_when(a["end"])
+                if end <= start:
+                    raise ValueError("the event ends before it starts")
+                a["_end"] = end.isoformat()
+            if c is not None:
+                kind = getattr(getattr(c, "type", None), "name", "")
+                if kind not in ("voice", "stage_voice"):
+                    raise ValueError("an event's channel must be a voice or stage channel")
+            elif not a.get("location"):
+                raise ValueError("an event needs a voice channel or a location")
+            elif not a.get("end"):
+                raise ValueError("an event with a location needs an end time")
         if op == "create_role":
             self.name_taken(g, a["name"])
             if later("role", a["name"]):
@@ -1322,6 +1400,15 @@ class ClaudeBridge(commands.Cog):
             out.append(f"starts with {a['category']}'s permissions")
         elif op == "send_message":
             out.append("posts publicly; undo deletes it")
+        elif op == "schedule_post":
+            when = show_when(datetime.fromisoformat(a["_at"]))
+            rep_ = f", then every {a['every']}" if a.get("every") else ""
+            out.append(f"posts publicly at {when}{rep_}; undo cancels it")
+        elif op == "create_event":
+            when = show_when(datetime.fromisoformat(a["_start"]))
+            out.append(f"a server event members can see, from {when}; undo deletes it")
+        elif op == "remind_me":
+            out.append(f"DMs you at {show_when(datetime.fromisoformat(a['_at']))}")
         elif op in ("add_member_role", "remove_member_role"):
             m = g.get_member(ids["member"]) if hasattr(g, "get_member") else None
             r = g.get_role(ids["role"])
@@ -1404,8 +1491,8 @@ class ClaudeBridge(commands.Cog):
                     raise PermissionError("step was not checked when the plan was shown")
                 a = resolve_new(a, created)
                 inv = await getattr(self, "op_" + op)(g, a)
-                if isinstance(inv, dict) and op.startswith("create_"):
-                    created[i] = inv["_ids"]["target"]
+                if isinstance(inv, dict) and "target" in inv.get("_ids", {}):
+                    created[i] = inv["_ids"]["target"]  # a channel or role later steps may use
                 out.append(f"{i}. ok: {self.describe(a)}")
                 if isinstance(inv, dict):
                     inv["_undo"] = True
@@ -1670,6 +1757,63 @@ class ClaudeBridge(commands.Cog):
             "_ids": {"channel": c.id, "message": msg.id},
         }
 
+    async def op_schedule_post(self, g, a):
+        c = self.pinned_channel(g, a)
+        check_channel_editable(g, c)
+        due = datetime.fromisoformat(a["_at"])
+        if due < datetime.now(UTC):
+            raise ValueError("that time has passed since the plan was shown")
+        repeat = parse_every(a["every"]) if a.get("every") else None
+        async with get_session() as s:
+            post = await cs.schedule_post(
+                s, g.id, c.id, self.owner_id, due, content=str(a["content"])[:2000], repeat=repeat
+            )
+            pid = post.id
+        return {
+            "op": "cancel_scheduled_post",
+            "channel": c.name,
+            "_ids": {"channel": c.id, "post": pid},
+        }
+
+    async def op_create_event(self, g, a):
+        start = datetime.fromisoformat(a["_start"])
+        if start < datetime.now(UTC):
+            raise ValueError("that start time has passed since the plan was shown")
+        kw: dict = {
+            "name": a["name"],
+            "start_time": start,
+            "description": a.get("description") or discord.utils.MISSING,
+            "privacy_level": discord.PrivacyLevel.guild_only,
+            "reason": "Approved Claude plan",
+        }
+        if a.get("_end"):
+            kw["end_time"] = datetime.fromisoformat(a["_end"])
+        if a.get("channel"):
+            c = self.pinned_channel(g, a)
+            kw["channel"] = c
+            kw["entity_type"] = (
+                discord.EntityType.stage_instance
+                if getattr(c.type, "name", "") == "stage_voice"
+                else discord.EntityType.voice
+            )
+        else:
+            kw["entity_type"] = discord.EntityType.external
+            kw["location"] = a["location"]
+        ev = await g.create_scheduled_event(**kw)
+        if ev is None:
+            return None
+        return {"op": "delete_event", "name": a["name"], "_ids": {"event": ev.id}}
+
+    async def op_remind_me(self, g, a):
+        due = datetime.fromisoformat(a["_at"])
+        secs = int((due - datetime.now(UTC)).total_seconds())
+        if secs < 0:
+            raise ValueError("that time has passed since the plan was shown")
+        async with get_session() as s:
+            r = await rm.create(s, self.owner_id, str(a["text"])[:500], secs)
+            rid = r.id
+        return {"op": "cancel_reminder", "_ids": {"reminder": rid}}
+
     # ------------------------------------------------------------------ undo ops
     # Only reachable from a Pending with is_undo=True, built by undo_plan(). Each
     # restores only the fields the plan changed, and only where the live value is
@@ -1756,6 +1900,22 @@ class ClaudeBridge(commands.Cog):
             ow = discord.PermissionOverwrite.from_pair(allow, deny)
             await c.set_permissions(t, overwrite=ow, reason="Undo of an approved Claude plan")
 
+    async def op_cancel_scheduled_post(self, g, a):
+        async with get_session() as s:
+            if not await cs.cancel_post(s, g.id, a["_ids"]["post"]):
+                raise LookupError("that scheduled post is already gone")
+
+    async def op_delete_event(self, g, a):
+        ev = g.get_scheduled_event(a["_ids"]["event"])
+        if ev is None:
+            raise LookupError(f"the event {a['name']!r} is already gone")
+        await ev.delete(reason="Undo of an approved Claude plan")
+
+    async def op_cancel_reminder(self, g, a):
+        async with get_session() as s:
+            if not await rm.cancel(s, a["_ids"]["reminder"], self.owner_id):
+                raise LookupError("that reminder already fired or is gone")
+
     async def op_delete_message(self, g, a):
         c = self.pinned_channel(g, a)
         msg = await c.fetch_message(a["_ids"]["message"])
@@ -1798,6 +1958,12 @@ class ClaudeBridge(commands.Cog):
             return "overwrite " + overwrite_change(after, before)
         if op == "delete_message":
             return "deletes the message Vixen posted"
+        if op == "cancel_scheduled_post":
+            return "cancels the scheduled post"
+        if op == "delete_event":
+            return f"deletes the event {a['name']}"
+        if op == "cancel_reminder":
+            return "cancels the reminder"
         if op == "remove_member_role":
             return "takes the role back"
         if op == "add_member_role":
