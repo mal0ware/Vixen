@@ -71,3 +71,9 @@ For the servers it manages, Vixen keeps a journal: message counts per channel, j
 | `JOURNAL_RETAIN_DAYS` | 90 | Days counts and events are kept |
 
 The journal needs one database migration: `.venv\Scripts\python.exe -m alembic upgrade head`.
+
+## Known limits
+
+- A blueprint creates each channel first, then adds its other restrictions (read-only, hides, role denies) as separate steps. If a step fails, or you turn the bridge off part way, Vixen removes what that plan made. If Vixen itself crashes in the middle, it can't: check the new channels' permissions after a crash, or delete them and run the plan again.
+- Undo lives in memory, so a restart forgets it.
+- If the target server has two roles with the same name and a plan names one of them, the plan is refused; rename one first.
