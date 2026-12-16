@@ -35,7 +35,17 @@ from .economy import get_or_create_user
 # Matches one or more "<number><unit>" pairs separated by optional whitespace.
 # Units: s (seconds), m (minutes), h (hours), d (days). Case-insensitive.
 _DURATION_TOKEN = re.compile(r"(\d+)\s*([smhd])", re.IGNORECASE)
+# The whole input must be tokens: "1h30" or "5m please" used to parse as
+# just "1h" / "5m" and silently drop the rest.
+_DURATION_FULL = re.compile(r"(?:\s*\d+\s*[smhd])+\s*", re.IGNORECASE)
 _DURATION_UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+
+# Longest reminder we accept. Without a cap, "99999999999d" overflowed
+# timedelta and the command died without answering.
+MAX_DURATION_SECONDS = 365 * 86400
+
+# Mirrors Reminder.message (String(500)); longer text failed in Postgres.
+MAX_MESSAGE_LENGTH = 500
 
 
 def parse_duration(s: str) -> int:
@@ -45,14 +55,17 @@ def parse_duration(s: str) -> int:
     Whitespace between components is allowed and ignored.
 
     Raises:
-        ValueError: no recognizable tokens, or the result is <= 0.
+        ValueError: not made only of tokens, the result is <= 0, or it is
+            longer than MAX_DURATION_SECONDS (365 days).
     """
-    matches = _DURATION_TOKEN.findall(s.strip())
-    if not matches:
+    if len(s) > 100 or not _DURATION_FULL.fullmatch(s):
         raise ValueError(f"can't parse duration: {s!r} (try '5m' or '1h30m')")
+    matches = _DURATION_TOKEN.findall(s)
     total = sum(int(n) * _DURATION_UNIT_SECONDS[u.lower()] for n, u in matches)
     if total <= 0:
         raise ValueError(f"duration must be positive: {s!r}")
+    if total > MAX_DURATION_SECONDS:
+        raise ValueError("duration can be at most 365 days")
     return total
 
 
@@ -73,7 +86,15 @@ async def create(
 
     The `now` parameter is a test seam — pass an explicit datetime so the
     test is deterministic. Production passes nothing and we use UTC now.
+
+    Raises:
+        ValueError: message is blank or longer than MAX_MESSAGE_LENGTH.
     """
+    if not message.strip():
+        raise ValueError("reminder text can't be empty")
+    if len(message) > MAX_MESSAGE_LENGTH:
+        raise ValueError(f"reminder text can be at most {MAX_MESSAGE_LENGTH} characters")
+
     # Reminder.user_discord_id is FK -> users; ensure the row exists so a
     # user who has never had a cash event can still set a reminder.
     await get_or_create_user(session, user_id)

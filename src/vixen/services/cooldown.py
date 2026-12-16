@@ -74,14 +74,19 @@ async def try_acquire(user_id: int, bucket: str) -> float:
     lock_key = _lock_key(user_id, bucket)
     count_key = _count_key(user_id, bucket)
 
-    # Currently locked? TTL > 0 means an active lock; tell the caller how
-    # much longer to wait.
-    ttl = await client.ttl(lock_key)
-    if ttl > 0:
-        return float(ttl)
+    # Claim the lock atomically with SET NX. A separate "read TTL, then
+    # set" let two commands sent at the same moment both see no lock and
+    # both pass the cooldown. The provisional 1 s TTL is corrected below
+    # once we know which attempt this is.
+    claimed = await client.set(lock_key, "1", ex=_curve(1), nx=True)
+    if not claimed:
+        # Locked: tell the caller how much longer to wait. The lock can
+        # expire between the SET and the TTL; report at least 1 s anyway.
+        ttl = await client.ttl(lock_key)
+        return float(max(ttl, 1))
 
-    # Not locked. INCR the burst counter — atomic, creates at 1 on first
-    # call, returns the new value.
+    # INCR the burst counter — atomic, creates at 1 on first call,
+    # returns the new value.
     attempt = await client.incr(count_key)
 
     # Refresh the counter's TTL so the burst keeps "alive" as long as the
@@ -89,9 +94,10 @@ async def try_acquire(user_id: int, bucket: str) -> float:
     # the sliding window.
     await client.expire(count_key, _RESET_WINDOW_SECONDS)
 
-    # Set the lock that gates the NEXT attempt. Curve plateaus at 5 s.
+    # Stretch the lock that gates the NEXT attempt. Curve plateaus at 5 s.
     duration = _curve(attempt)
-    await client.set(lock_key, "1", ex=duration)
+    if duration != _curve(1):
+        await client.expire(lock_key, duration)
 
     return 0.0
 

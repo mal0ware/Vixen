@@ -109,7 +109,14 @@ async def draw(
     """
     rng = cast(random.Random, rng or random)  # the module duck-types Random
 
-    rows = (await session.execute(select(LotteryEntry.user_discord_id, LotteryEntry.tickets))).all()
+    # FOR UPDATE: a second /lottery draw running at the same time waits
+    # here, then finds the rows gone and raises NoEntriesError instead of
+    # paying the same pot twice.
+    rows = (
+        await session.execute(
+            select(LotteryEntry.user_discord_id, LotteryEntry.tickets).with_for_update()
+        )
+    ).all()
     if not rows:
         raise NoEntriesError("nobody is in the current draw")
 
@@ -124,8 +131,10 @@ async def draw(
     # entries — losing the pot would be worse than re-running /draw.
     await change_cash(session, winner_id, pot, reason="lottery_win")
 
-    # Clear all entries so the next draw starts fresh.
-    await session.execute(delete(LotteryEntry))
+    # Clear the entries this draw counted. Only those: an entry inserted
+    # by /lottery enter after the SELECT above wasn't in the draw, so it
+    # carries over to the next one instead of being burned.
+    await session.execute(delete(LotteryEntry).where(LotteryEntry.user_discord_id.in_(user_ids)))
     await session.flush()
 
     return winner_id, pot, total_entries

@@ -47,13 +47,22 @@ class InsufficientItemsError(EconomyError):
 # --------------------------------------------------------------------------- #
 
 
-async def _get_row(session: AsyncSession, discord_id: int, item_key: str) -> InventoryItem | None:
-    return await session.scalar(
-        select(InventoryItem).where(
-            InventoryItem.user_discord_id == discord_id,
-            InventoryItem.item_key == item_key,
-        )
+async def _get_row(
+    session: AsyncSession,
+    discord_id: int,
+    item_key: str,
+    *,
+    for_update: bool = False,
+) -> InventoryItem | None:
+    stmt = select(InventoryItem).where(
+        InventoryItem.user_discord_id == discord_id,
+        InventoryItem.item_key == item_key,
     )
+    if for_update:
+        # Lock the row and re-read it, so two concurrent sells/uses of the
+        # last item can't both see quantity 1 and both succeed.
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+    return await session.scalar(stmt)
 
 
 async def add_item(
@@ -74,7 +83,7 @@ async def add_item(
 
     await get_or_create_user(session, discord_id)
 
-    row = await _get_row(session, discord_id, item_key)
+    row = await _get_row(session, discord_id, item_key, for_update=True)
     if row is None:
         row = InventoryItem(user_discord_id=discord_id, item_key=item_key, quantity=qty)
         session.add(row)
@@ -99,7 +108,7 @@ async def remove_item(
     if qty <= 0:
         raise InvalidAmountError(f"qty must be positive, got {qty}")
 
-    row = await _get_row(session, discord_id, item_key)
+    row = await _get_row(session, discord_id, item_key, for_update=True)
     have = row.quantity if row is not None else 0
     if have < qty:
         raise InsufficientItemsError(item_key=item_key, have=have, need=qty)

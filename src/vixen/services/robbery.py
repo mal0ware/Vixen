@@ -21,10 +21,9 @@ cash event. A failed attempt writes one `rob_failure_penalty` for the
 thief. A blocked attempt writes no transactions — only an inventory
 decrement on the target's padlock.
 
-Self-rob and validation (target alive, target != thief) is the COG's job —
-this service trusts the caller. Keeping the trust boundary at the cog
-edge means the service can be called from a future "auto-rob" feature
-or admin tool without re-checking those rules.
+Validation (target is not a bot, target != thief) is the COG's job, but
+the service also refuses a self-rob outright (SelfRobError), since one row
+on both sides of a theft makes no sense.
 """
 
 from __future__ import annotations
@@ -35,7 +34,7 @@ from typing import Literal, cast
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .economy import EconomyError, change_cash, get_or_create_user
+from .economy import EconomyError, change_cash, lock_user
 from .shop import has_item, remove_item
 
 # --------------------------------------------------------------------------- #
@@ -84,6 +83,10 @@ class TargetBrokeError(EconomyError):
     """Target has zero cash — nothing worth stealing."""
 
 
+class SelfRobError(EconomyError):
+    """Thief and target are the same user."""
+
+
 # --------------------------------------------------------------------------- #
 # Public API
 # --------------------------------------------------------------------------- #
@@ -105,9 +108,17 @@ async def do_rob(
     """
     rng = cast(random.Random, rng or random)  # the module duck-types Random
 
-    # Make sure both rows exist for FK + balance reads.
-    thief = await get_or_create_user(session, thief_id)
-    target = await get_or_create_user(session, target_id)
+    if thief_id == target_id:
+        # The cog refuses this too; defense in depth for other callers.
+        raise SelfRobError("can't rob yourself")
+
+    # Lock both rows, lower id first, before reading either balance. Two
+    # robs on the same target then queue instead of both computing their
+    # cut from the same stale balance, and A-robs-B racing B-robs-A takes
+    # the locks in the same order, so it can't deadlock.
+    locked = {uid: await lock_user(session, uid) for uid in sorted((thief_id, target_id))}
+    thief = locked[thief_id]
+    target = locked[target_id]
 
     if target.cash <= 0:
         raise TargetBrokeError("target has nothing to steal")
