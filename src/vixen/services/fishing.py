@@ -33,7 +33,7 @@ from typing import cast
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .economy import EconomyError, change_cash
+from .economy import EconomyError, change_cash, lock_user
 from .shop import has_item
 
 
@@ -98,6 +98,9 @@ async def do_fish(
     The rod is NOT consumed. Each cast goes to change_cash so the catch is
     audit-logged (`reason="fish_<catch_name>"`) and the leaderboard updates.
     """
+    # User row first, like every other balance or inventory change (and so
+    # the rod can't be sold in a parallel transaction mid-cast).
+    await lock_user(session, user_id)
     if not await has_item(session, user_id, "fishing_rod"):
         raise NoRodError("user has no fishing_rod")
 

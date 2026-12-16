@@ -6,14 +6,13 @@ Pattern matches /coinflip:
     2. Acquire anti-spam cooldown
     3. Open one DB session
     4. Compute outcome (random)
-    5. Apply signed delta via change_cash (audit-logged + leaderboard-synced)
+    5. Settle via economy.settle_wager (funds check, then the signed delta;
+       audit-logged + leaderboard-synced)
     6. Reply with the outcome
 
-Both commands debit the wager up front via change_cash with a negative
-delta — that fails fast if the player can't afford it (raises
-InsufficientFundsError, which we render). On a win, we credit the gross payout
-back. The session boundary makes both halves atomic: if anything between
-debit and credit raises, the wager is refunded automatically.
+Both commands settle through `economy.settle_wager`, which locks the
+player's row, refuses the round if cash < wager (InsufficientFundsError,
+which we render) whatever the outcome, then applies the net delta.
 
 Game odds (documented per command for transparency)
 """
@@ -26,7 +25,17 @@ from discord.ext import commands
 from vixen.commands_typing import hybrid_command
 from vixen.db import get_session
 from vixen.services.cooldown import try_acquire
-from vixen.services.economy import InsufficientFundsError, change_cash
+from vixen.services.economy import (
+    MAX_CASH,
+    BalanceOverflowError,
+    InsufficientFundsError,
+    settle_wager,
+)
+
+_OVERFLOW_REPLY = (
+    f"That win would push you past the **{MAX_CASH:,}** cash cap. "
+    "Nothing changed; try a smaller wager."
+)
 
 # Slots reel composition. Five distinct symbols, equally weighted, three
 # reels. Probability of three-of-a-kind = 5/125 = 4%. Anything less than
@@ -82,25 +91,19 @@ class GamesCog(commands.Cog):
 
         try:
             async with get_session() as session:
-                # Even on a loss the delta is non-zero (= -wager). On break-
-                # even outcomes (7), delta is 0 — but change_cash refuses
-                # zero-delta calls, so we skip the DB write entirely there.
-                if delta != 0:
-                    new_balance = await change_cash(
-                        session, ctx.author.id, delta, reason=f"dice_{total}"
-                    )
-                else:
-                    # No state change. Look up the user's current balance for
-                    # the reply without writing anything.
-                    from vixen.services.economy import get_or_create_user
-
-                    user = await get_or_create_user(session, ctx.author.id)
-                    new_balance = user.cash
+                # settle_wager requires cash >= wager whatever the roll, then
+                # applies the net delta (skipping the write on a push).
+                new_balance = await settle_wager(
+                    session, ctx.author.id, wager=wager, delta=delta, reason=f"dice_{total}"
+                )
         except InsufficientFundsError as e:
             await ctx.reply(
                 f"You only have **{e.have:,}** cash — can't wager **{wager:,}**.",
                 ephemeral=True,
             )
+            return
+        except BalanceOverflowError:
+            await ctx.reply(_OVERFLOW_REPLY, ephemeral=True)
             return
 
         # Compose the outcome message.
@@ -142,12 +145,17 @@ class GamesCog(commands.Cog):
 
         try:
             async with get_session() as session:
-                new_balance = await change_cash(session, ctx.author.id, delta, reason=reason)
+                new_balance = await settle_wager(
+                    session, ctx.author.id, wager=wager, delta=delta, reason=reason
+                )
         except InsufficientFundsError as e:
             await ctx.reply(
                 f"You only have **{e.have:,}** cash — can't wager **{wager:,}**.",
                 ephemeral=True,
             )
+            return
+        except BalanceOverflowError:
+            await ctx.reply(_OVERFLOW_REPLY, ephemeral=True)
             return
 
         line = " | ".join(reels)
