@@ -23,5 +23,6 @@ def normalise_plan(data: Any) -> dict[str, Any]:
     return {
         "reply": str(plan.get("reply") or ""),
         "guild": str(plan["guild"]) if plan.get("guild") else None,
+        "blueprint": str(plan["blueprint"]) if plan.get("blueprint") else None,
         "actions": [x for x in actions if isinstance(x, dict)] if isinstance(actions, list) else [],
     }

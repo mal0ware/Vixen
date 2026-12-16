@@ -51,7 +51,7 @@ def test_normalise_plan_handles_junk():
     out = cb.normalise_plan(
         {"structured_output": {"reply": 5, "actions": [{"op": "x"}, "bad", 3], "guild": "G"}}
     )
-    assert out == {"reply": "5", "guild": "G", "actions": [{"op": "x"}]}
+    assert out == {"reply": "5", "guild": "G", "blueprint": None, "actions": [{"op": "x"}]}
 
 
 def test_describe_flattens_newlines():

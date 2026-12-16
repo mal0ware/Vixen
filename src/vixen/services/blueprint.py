@@ -1,0 +1,378 @@
+"""Server blueprints (Architect phase 3): a server layout as YAML.
+
+A blueprint names roles, categories and channels. `compile_plan` compares it
+with a live server snapshot (services/server_snapshot.take) and returns the
+plan steps that would create what's missing, plus notes on what already
+exists or differs. Nothing is changed here: the steps go through the Claude
+bridge's normal show, Approve and apply path, so every rule of the bridge
+applies (grantable permissions only, no emoji, and so on). A blueprint never
+deletes or edits anything that's already there.
+
+Format (every key but `name` is optional):
+
+    name: Study group
+    roles:
+      - name: Member
+        color: "#5865F2"
+        hoist: true
+        mentionable: false
+        permissions: [send_messages, attach_files]
+    categories:
+      - name: Info
+        private_to: [Staff]          # only these roles (and Vixen) can see it
+        channels:
+          - {name: rules, topic: "Read me first", read_only: true}
+          - {name: lounge, type: voice}
+    channels:                        # outside any category
+      - {name: general}
+
+`export(snapshot)` turns a live server back into a blueprint, so "set up this
+server like that one" is: export the first, check it, apply it to the second.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+import yaml
+
+MAX_BYTES = 20_000
+MAX_ROLES = 30
+MAX_CATEGORIES = 20
+MAX_CHANNELS = 100
+MAX_NAME = 100
+MAX_TOPIC = 1024
+
+ROLE_KEYS = {"name", "color", "hoist", "mentionable", "permissions"}
+CATEGORY_KEYS = {"name", "private_to", "channels"}
+CHANNEL_KEYS = {"name", "type", "topic", "read_only", "private_to"}
+TOP_KEYS = {"name", "roles", "categories", "channels"}
+
+
+class BlueprintError(ValueError):
+    """The blueprint is malformed or breaks a limit. The message says where."""
+
+
+@dataclass
+class Channel:
+    name: str
+    type: str = "text"
+    topic: str | None = None
+    read_only: bool = False
+    private_to: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Category:
+    name: str
+    private_to: list[str] = field(default_factory=list)
+    channels: list[Channel] = field(default_factory=list)
+
+
+@dataclass
+class Role:
+    name: str
+    color: str | None = None
+    hoist: bool = False
+    mentionable: bool = False
+    permissions: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Blueprint:
+    name: str
+    roles: list[Role] = field(default_factory=list)
+    categories: list[Category] = field(default_factory=list)
+    channels: list[Channel] = field(default_factory=list)
+
+
+# ---------------------------------------------------------------------- parsing
+
+
+def _keys(d: Any, allowed: set[str], where: str) -> dict:
+    if not isinstance(d, dict):
+        raise BlueprintError(f"{where}: expected a mapping")
+    extra = sorted(str(k) for k in d if k not in allowed)
+    if extra:
+        raise BlueprintError(f"{where}: unknown key(s) {', '.join(extra)}")
+    return d
+
+
+def _str(v: Any, where: str, limit: int = MAX_NAME, required: bool = True) -> str | None:
+    if v is None and not required:
+        return None
+    if not isinstance(v, str) or not v.strip():
+        raise BlueprintError(f"{where}: must be non-empty text")
+    if len(v) > limit:
+        raise BlueprintError(f"{where}: longer than {limit} characters")
+    return v.strip()
+
+
+def _bool(v: Any, where: str) -> bool:
+    if not isinstance(v, bool):
+        raise BlueprintError(f"{where}: must be true or false")
+    return v
+
+
+def _names(v: Any, where: str) -> list[str]:
+    if v is None:
+        return []
+    if not isinstance(v, list) or not all(isinstance(x, str) and x.strip() for x in v):
+        raise BlueprintError(f"{where}: must be a list of names")
+    return [x.strip() for x in v]
+
+
+def _channel(d: Any, where: str) -> Channel:
+    d = _keys(d, CHANNEL_KEYS, where)
+    kind = d.get("type", "text")
+    if kind not in ("text", "voice"):
+        raise BlueprintError(f"{where}: type must be text or voice")
+    ch = Channel(
+        name=_str(d.get("name"), f"{where}.name"),
+        type=kind,
+        topic=_str(d.get("topic"), f"{where}.topic", MAX_TOPIC, required=False),
+        read_only=_bool(d.get("read_only", False), f"{where}.read_only"),
+        private_to=_names(d.get("private_to"), f"{where}.private_to"),
+    )
+    if kind == "voice" and (ch.topic or ch.read_only):
+        raise BlueprintError(f"{where}: voice channels have no topic or read_only")
+    return ch
+
+
+def parse(text: str) -> Blueprint:
+    """A Blueprint from YAML text, or BlueprintError saying what's wrong."""
+    if len(text.encode("utf-8")) > MAX_BYTES:
+        raise BlueprintError(f"blueprint is larger than {MAX_BYTES} bytes")
+    try:
+        data = yaml.safe_load(text)  # plain data only: no tags, no code
+    except yaml.YAMLError as e:
+        raise BlueprintError(f"not valid YAML: {e}") from None
+    d = _keys(data, TOP_KEYS, "blueprint")
+    bp = Blueprint(name=_str(d.get("name"), "name"))
+    for i, r in enumerate(d.get("roles") or []):
+        w = f"roles[{i}]"
+        r = _keys(r, ROLE_KEYS, w)
+        bp.roles.append(
+            Role(
+                name=_str(r.get("name"), f"{w}.name"),
+                color=_str(r.get("color"), f"{w}.color", 7, required=False),
+                hoist=_bool(r.get("hoist", False), f"{w}.hoist"),
+                mentionable=_bool(r.get("mentionable", False), f"{w}.mentionable"),
+                permissions=_names(r.get("permissions"), f"{w}.permissions"),
+            )
+        )
+    for i, c in enumerate(d.get("categories") or []):
+        w = f"categories[{i}]"
+        c = _keys(c, CATEGORY_KEYS, w)
+        bp.categories.append(
+            Category(
+                name=_str(c.get("name"), f"{w}.name"),
+                private_to=_names(c.get("private_to"), f"{w}.private_to"),
+                channels=[
+                    _channel(x, f"{w}.channels[{j}]") for j, x in enumerate(c.get("channels") or [])
+                ],
+            )
+        )
+    bp.channels = [_channel(x, f"channels[{j}]") for j, x in enumerate(d.get("channels") or [])]
+    check_limits(bp)
+    return bp
+
+
+def check_limits(bp: Blueprint) -> None:
+    n_ch = len(bp.channels) + sum(len(c.channels) for c in bp.categories)
+    if len(bp.roles) > MAX_ROLES:
+        raise BlueprintError(f"more than {MAX_ROLES} roles")
+    if len(bp.categories) > MAX_CATEGORIES:
+        raise BlueprintError(f"more than {MAX_CATEGORIES} categories")
+    if n_ch > MAX_CHANNELS:
+        raise BlueprintError(f"more than {MAX_CHANNELS} channels")
+    seen: set[str] = set()
+    for r in bp.roles:
+        k = r.name.lower()
+        if k in seen:
+            raise BlueprintError(f"role {r.name!r} is listed twice")
+        seen.add(k)
+    seen = set()
+    for c in bp.categories:
+        if c.name.lower() in seen:
+            raise BlueprintError(f"category {c.name!r} is listed twice")
+        seen.add(c.name.lower())
+    names = [ch.name.lower() for ch in bp.channels] + [
+        ch.name.lower() for c in bp.categories for ch in c.channels
+    ]
+    dup = sorted({n for n in names if names.count(n) > 1})
+    if dup:
+        raise BlueprintError(f"channel name(s) listed twice: {', '.join(dup)}")
+
+
+# ---------------------------------------------------------------------- compiling
+
+
+@dataclass
+class Compiled:
+    actions: list[dict]
+    notes: list[str]
+
+
+def _lower_index(items: dict, key: str = "name") -> dict[str, dict]:
+    return {v[key].lower(): v for v in items.values()}
+
+
+def compile_plan(bp: Blueprint, snap: dict) -> Compiled:
+    """Plan steps that create what the blueprint has and the server lacks.
+
+    Existing things are left alone; differences are listed in notes so the
+    owner sees them, but a blueprint never edits or deletes.
+    """
+    actions: list[dict] = []
+    notes: list[str] = []
+    roles = _lower_index(snap["roles"])
+    chans = {c["name"].lower(): c for c in snap["channels"].values() if c["type"] != "category"}
+    cats = {c["name"].lower(): c for c in snap["channels"].values() if c["type"] == "category"}
+    planned_roles = set(roles)
+
+    for r in bp.roles:
+        have = roles.get(r.name.lower())
+        if have is None:
+            a: dict = {"op": "create_role", "name": r.name}
+            if r.color:
+                a["color"] = r.color
+            if r.hoist:
+                a["hoist"] = True
+            if r.mentionable:
+                a["mentionable"] = True
+            if r.permissions:
+                a["permissions"] = list(r.permissions)
+            actions.append(a)
+            planned_roles.add(r.name.lower())
+        else:
+            missing = sorted(set(r.permissions) - set(have["perms"]))
+            if missing:
+                notes.append(f"@{r.name} exists without {', '.join(missing)}; left as it is")
+
+    def check_roles(names: list[str], where: str) -> list[str]:
+        unknown = [n for n in names if n.lower() not in planned_roles]
+        if unknown:
+            raise BlueprintError(f"{where}: unknown role(s) {', '.join(unknown)}")
+        return names
+
+    def channel_steps(ch: Channel, category: str | None) -> None:
+        have = chans.get(ch.name.lower())
+        if have is not None:
+            notes.append(f"#{ch.name} already exists; left as it is")
+            return
+        op = "create_voice_channel" if ch.type == "voice" else "create_text_channel"
+        a: dict = {"op": op, "name": ch.name}
+        if category:
+            a["category"] = category
+        if ch.topic:
+            a["topic"] = ch.topic
+        if ch.private_to:
+            if ch.type == "voice":
+                raise BlueprintError(f"#{ch.name}: private voice channels aren't supported yet")
+            a["private_to_roles"] = check_roles(ch.private_to, f"#{ch.name}")
+        actions.append(a)
+        if ch.read_only:
+            actions.append(
+                {
+                    "op": "set_channel_permissions",
+                    "channel": ch.name,
+                    "target": "@everyone",
+                    "deny": ["send_messages"],
+                }
+            )
+
+    for c in bp.categories:
+        if c.name.lower() in cats:
+            notes.append(f"category {c.name} already exists; channels go into it")
+        else:
+            a = {"op": "create_category", "name": c.name}
+            if c.private_to:
+                a["private_to_roles"] = check_roles(c.private_to, f"category {c.name}")
+            actions.append(a)
+        for ch in c.channels:
+            channel_steps(ch, c.name)
+    for ch in bp.channels:
+        channel_steps(ch, None)
+    return Compiled(actions, notes)
+
+
+# ---------------------------------------------------------------------- exporting
+
+
+def export(snap: dict) -> str:
+    """A live server snapshot as blueprint YAML (roles below managed ones, and channels)."""
+    from vixen.services.server_snapshot import Snapshot  # noqa: F401 (documentation)
+
+    roles = []
+    for r in sorted(snap["roles"].values(), key=lambda r: -r["position"]):
+        if r["managed"] or r["name"] == "@everyone":
+            continue
+        d: dict = {"name": r["name"]}
+        if r["color"] not in ("#000000", "0"):
+            d["color"] = r["color"]
+        if r["hoist"]:
+            d["hoist"] = True
+        if r["mentionable"]:
+            d["mentionable"] = True
+        if r["perms"]:
+            d["permissions"] = r["perms"]
+        roles.append(d)
+    everyone_id = next((rid for rid, r in snap["roles"].items() if r["name"] == "@everyone"), None)
+    chans = snap["channels"]
+
+    def private_to(c: dict) -> list[str]:
+        ows = c.get("overwrites", {})
+        hidden = everyone_id and "read_messages" in ows.get(f"role:{everyone_id}", {}).get(
+            "deny", []
+        )
+        if not hidden:
+            return []
+        out = []
+        for key, pair in ows.items():
+            kind, _, rid = key.partition(":")
+            if kind == "role" and rid != everyone_id and "read_messages" in pair["allow"]:
+                role = snap["roles"].get(rid)
+                if role and not role["managed"]:
+                    out.append(role["name"])
+        return sorted(out)
+
+    def channel(c: dict) -> dict:
+        d: dict = {"name": c["name"]}
+        if c["type"] == "voice":
+            d["type"] = "voice"
+        if c.get("topic"):
+            d["topic"] = c["topic"]
+        ev = c.get("overwrites", {}).get(f"role:{everyone_id}", {})
+        if "send_messages" in ev.get("deny", []) and c["type"] != "voice":
+            d["read_only"] = True
+        p = private_to(c)
+        if p:
+            d["private_to"] = p
+        return d
+
+    by_pos = sorted(chans.items(), key=lambda kv: kv[1]["position"])
+    categories = []
+    for cid, c in by_pos:
+        if c["type"] != "category":
+            continue
+        d: dict = {"name": c["name"]}
+        p = private_to(c)
+        if p:
+            d["private_to"] = p
+        d["channels"] = [
+            channel(x) for _, x in by_pos if x["category"] == cid and x["type"] in ("text", "voice")
+        ]
+        categories.append(d)
+    loose = [
+        channel(x) for _, x in by_pos if x["category"] is None and x["type"] in ("text", "voice")
+    ]
+    out: dict = {"name": snap["name"]}
+    if roles:
+        out["roles"] = roles
+    if categories:
+        out["categories"] = categories
+    if loose:
+        out["channels"] = loose
+    return yaml.safe_dump(out, sort_keys=False, allow_unicode=True, width=100)
