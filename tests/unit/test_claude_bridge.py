@@ -72,10 +72,10 @@ def test_role_kw_refuses_administrator():
 def test_role_kw_builds_fields():
     kw = cb.ClaudeBridge.role_kw(
         None,
-        {"name": "Helper", "color": "#3FB950", "hoist": True, "permissions": ["manage_messages"]},
+        {"name": "Helper", "color": "#3FB950", "hoist": True, "permissions": ["embed_links"]},
     )
     assert kw["name"] == "Helper" and kw["hoist"] is True
-    assert kw["colour"].value == 0x3FB950 and kw["permissions"].manage_messages
+    assert kw["colour"].value == 0x3FB950 and kw["permissions"].embed_links
 
 
 @pytest.mark.parametrize("text", ["\U0001f600", "a ✅ b", "x️y"])
