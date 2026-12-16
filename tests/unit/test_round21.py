@@ -41,11 +41,10 @@ def test_staff_plus_muted_on_a_private_channel_stays_muted():
     out = bp.compile_plan(bp.parse(bp.export(src)), r16.target())
     muted = [a for a in out.actions if a.get("target") == "Muted"]
     assert muted and set(muted[0]["deny"]) == {"send_messages", "add_reactions"}
-    # Staff gets Send back (the target's @everyone has it, the source's doesn't)...
-    staff = [a for a in out.actions if a.get("target") == "Staff"]
-    assert any("send_messages" in a.get("allow", []) for a in staff)
-    # ...but Muted, which is denied Send here, never gets an allow for it.
-    assert not any("send_messages" in a.get("allow", []) for a in muted)
+    # Nobody gets Send back here: a Staff+Muted member would otherwise be able to send
+    # (round 22 corrected this test, which used to expect Staff's allow).
+    assert not any("send_messages" in a.get("allow", []) for a in out.actions)
+    assert any("isn't given back send_messages" in n for n in out.notes)
 
 
 def test_a_role_denied_a_permission_is_not_given_it_back():

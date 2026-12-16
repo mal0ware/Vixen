@@ -574,11 +574,17 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
         for role, perms in holders.items():
             # A role allow beats an @everyone deny on the same channel, so never give back
             # what this channel denies to everyone (read_only, deny_everyone).
-            give = [
-                p
-                for p in perms
-                if p not in kept_denied and p not in (role_denied or {}).get(role, [])
-            ]
+            # A role allow beats every role deny on the channel, so a permission any role is
+            # denied here (a Muted role) is given back to nobody: a member with both roles
+            # would otherwise get it.
+            denied_any = {x for v in (role_denied or {}).values() for x in v}
+            give = [p for p in perms if p not in kept_denied and p not in denied_any]
+            held_back = [p for p in perms if p in denied_any and p not in kept_denied]
+            if held_back:
+                notes.append(
+                    f"{name}: @{role} isn't given back {', '.join(held_back)}, which another "
+                    "role is denied there: the copy is stricter for them"
+                )
             if not give:
                 continue
             actions.append(
@@ -846,7 +852,18 @@ def export(snap: dict) -> str:
         for key, pair in c.get("overwrites", {}).items():
             kind, _, rid = key.partition(":")
             if kind == "member":
-                left_out.append(f"#{c['name']}: a permission set for one member")
+                if pair.get("deny"):
+                    # Someone is kept out of something here; a blueprint can't name members,
+                    # so the copy is made private rather than opened to them.
+                    c["_lock"] = True
+                    left_out.append(
+                        f"#{c['name']}: a deny set for one member can't be copied, so the copy "
+                        "is private to nobody but Vixen and admins (stricter)"
+                    )
+                else:
+                    left_out.append(
+                        f"#{c['name']}: an allow set for one member (the copy is stricter)"
+                    )
             elif kind == "role" and rid != everyone_id and "read_messages" in pair["deny"]:
                 role = snap["roles"].get(rid)
                 if role and not role["managed"]:

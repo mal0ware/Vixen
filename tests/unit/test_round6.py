@@ -124,7 +124,7 @@ def test_export_keeps_per_role_hiding():
         },
     )
     text = bp.export(snap)
-    assert "# Left out: #no-newbies: a permission set for one member" in text
+    assert "# Left out: #no-newbies: an allow set for one member (the copy is stricter)" in text
     b = bp.parse(text)
     assert b.channels[0].hidden_from == ["Newbies"]
     steps = bp.compile_plan(b, tb.snapshot(roles=snap["roles"])).actions
