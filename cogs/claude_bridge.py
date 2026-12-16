@@ -1739,6 +1739,9 @@ class ClaudeBridge(commands.Cog):
         out = []
         inverses: list[dict] = []
         created: dict[int, int] = {}  # step number -> ID of what it made
+        # What this apply already wrote per (channel, target): Discord's cache may not show
+        # it yet, and a later step on the same pair must build on it, not on stale data.
+        self._written: dict[tuple[int, int], discord.PermissionOverwrite] = {}
         for i, a in enumerate(p.actions, 1):
             stop = self.live_problem(p)
             if stop:
@@ -2004,11 +2007,13 @@ class ClaudeBridge(commands.Cog):
             raise PermissionError("plans may only deny permissions to @everyone")
         check_overwrite_target(t, self._me_top(g))
         check_not_opening_private(g, c, t, allow)
-        before = c.overwrites_for(t)
+        written = getattr(self, "_written", {})
+        before = written.get((c.id, t.id)) or c.overwrites_for(t)
         ow = self.new_overwrite(before, a)
         b_allow, b_deny = before.pair()
         a_allow, a_deny = ow.pair()
         await c.set_permissions(t, overwrite=ow, reason="Approved Claude plan")
+        written[(c.id, t.id)] = ow
         if (b_allow.value, b_deny.value) == (a_allow.value, a_deny.value):
             return None
         return {

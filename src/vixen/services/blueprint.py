@@ -39,6 +39,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
+import discord
 import yaml
 
 from vixen.services.embeds import has_emoji
@@ -65,30 +66,10 @@ CHANNEL_KEYS = {
 }
 TOP_KEYS = {"name", "roles", "categories", "channels", "everyone_lacks"}
 
-# Everyday permissions a default @everyone has. A source whose @everyone lacks some of
-# them ("verify to chat") exports them as everyone_lacks, so the copy isn't more open.
-EVERYDAY = (
-    "send_messages",
-    "send_messages_in_threads",
-    "create_public_threads",
-    "create_private_threads",
-    "embed_links",
-    "attach_files",
-    "add_reactions",
-    "use_external_emojis",
-    "use_external_stickers",
-    "read_message_history",
-    "connect",
-    "speak",
-    "stream",
-    "use_voice_activation",
-    "use_application_commands",
-    "use_embedded_activities",
-    "send_voice_messages",
-    "send_polls",
-    "change_nickname",
-    "create_instant_invite",
-)
+# Every permission name as the snapshot spells it, View aside (gating handles View). A
+# source whose @everyone lacks some of them ("verify to chat", no @everyone pings) exports
+# them as everyone_lacks, so the copy isn't more open than the source.
+EVERYDAY = tuple(n for n, _ in discord.Permissions() if n != "read_messages")
 
 
 class BlueprintError(ValueError):
@@ -302,6 +283,41 @@ def _lower_index(items: dict, key: str = "name") -> dict[str, dict]:
     return {v[key].lower(): v for v in items.values()}
 
 
+def merge_overwrite_steps(actions: list[dict]) -> list[dict]:
+    """One permission step per (created thing, target): Discord's cache may not show an
+    earlier step yet, so a second step on the same pair could undo the first. Denies win
+    over allows for the same permission. Step numbers are renumbered to match."""
+    kept: list[dict] = []
+    seen: dict[tuple, dict] = {}
+    new_index: dict[int, int] = {}
+    for i, a in enumerate(actions, 1):
+        if a["op"] == "set_channel_permissions" and a.get("ref_step"):
+            key = (a["ref_step"], str(a["target"]).lower())
+            if key in seen:
+                m = seen[key]
+                deny = list(dict.fromkeys([*m.get("deny", []), *a.get("deny", [])]))
+                allow = [
+                    p
+                    for p in dict.fromkeys([*m.get("allow", []), *a.get("allow", [])])
+                    if p not in deny
+                ]
+                m.pop("allow", None)
+                m.pop("deny", None)
+                if allow:
+                    m["allow"] = allow
+                if deny:
+                    m["deny"] = deny
+                continue
+            a = dict(a)
+            seen[key] = a
+        kept.append(a)
+        new_index[i] = len(kept)
+    for a in kept:
+        if a.get("ref_step"):
+            a["ref_step"] = new_index[a["ref_step"]]
+    return kept
+
+
 def _hidden(snap: dict, c: dict) -> bool:
     """Whether @everyone can't see this channel (its own overwrite, or server-wide)."""
     everyone = next((rid for rid, r in snap["roles"].items() if r["name"] == "@everyone"), None)
@@ -422,6 +438,14 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
     for r in bp.roles:
         have = {"read_messages" if n == "view_channel" else n for n in r.permissions}
         mine = [p for p in lacks_now if p in have]
+        if grantable is not None:
+            kept = [p for p in mine if grantable(p)]
+            if len(kept) < len(mine):
+                notes.append(
+                    f"@{r.name} can't be given back {', '.join(p for p in mine if p not in kept)} "
+                    "in new channels (a plan can't grant it): the copy is stricter for them"
+                )
+            mine = kept
         if mine and not odd_name(r.name):
             holders[r.name] = mine
     if lacks_now:
@@ -633,6 +657,7 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
             channel_steps(ch, c.name, c, have is not None)
     for ch in bp.channels:
         channel_steps(ch, None)
+    actions = merge_overwrite_steps(actions)
     if any(a["op"] == "create_role" for a in actions):
         notes.append(
             "new roles are added near the bottom of the role list; drag them if order matters"
