@@ -35,6 +35,8 @@ The result message has an Undo button. Undo lives in memory, so a restart of Vix
 
 A blueprint is a server layout in YAML. Blueprints run in a DM with Vixen, because the plan can name private channels; put the server's name first. To copy a server you can also just ask in a DM ("set up Study like Lab"): Vixen reads the source server's permissions itself. Send `!blueprint` with a `.yaml` file attached (or a ```yaml block```) to get a dry-run plan for that server. For a blueprint, Vixen only adds what's missing; it never edits or deletes. Powers a plan can't grant are left out of roles, and names with emoji are skipped; the plan's Notes list each one. `!blueprint export` (or `!blueprint export <server name>`) DMs you the layout as a file. Its first lines list anything a blueprint can't hold yet, such as permissions set for one member, or announcement and forum channels. To copy a server, export it, check the file, then `!blueprint` it into the other server.
 
+If something is both meant for some roles (`private_to`) and hidden from another (`hidden_from`, or a category's hide), Vixen keeps the hide: in Discord a role's allow would beat another role's deny for a member who has both, so the channel is made private to nobody but Vixen and admins, and the plan says so. Open it by hand afterwards if that's what you want.
+
 ```yaml
 name: Study group
 roles:
