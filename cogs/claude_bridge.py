@@ -10,7 +10,21 @@ Who gets what:
 
 Writes are limited to servers listed in CLAUDE_MANAGED_GUILDS. Names and
 topics with emoji are refused. `!claude off` / `!claude on` (owner only)
-turns the bridge off and on without a restart.
+turns the bridge off and on without a restart; the switch is saved, so a
+restart keeps it.
+
+What a plan can never do (each has a test in tests/unit/test_claude_bridge.py):
+- use an op that isn't in ACTIONS. There is no op for ownership transfer, bans,
+  kicks, server settings, webhooks or bots, and a plan that asks for one is
+  refused whole, not trimmed;
+- grant a NEVER_GRANT permission (Administrator and the other server-level
+  powers), on a role or a channel overwrite, or allow anything to @everyone;
+- give, take, edit or delete a role that holds a NEVER_GRANT permission, a
+  managed (bot or integration) role, @everyone, or a role at or above Vixen's
+  own top role;
+- delete the rules, system or community-updates channel;
+- run after `claude off`, after its server leaves the managed list, or when
+  anyone but the owner presses Approve.
 
 Claude never sees the bot token. It gets a text snapshot of the server and
 returns JSON that matches PLAN_SCHEMA; Vixen alone talks to Discord.
@@ -24,6 +38,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -136,6 +151,19 @@ ENV_KEEP = (
     "CLAUDE_CONFIG_DIR",
 )
 
+# Ops a plan may ask for that Vixen will never run. Listed so the refusal can
+# name them; any op not in ACTIONS is refused the same way.
+FORBIDDEN_OPS_HINT = (
+    "transfer_ownership",
+    "edit_guild",
+    "delete_guild",
+    "ban_member",
+    "kick_member",
+    "timeout_member",
+    "create_webhook",
+    "add_bot",
+)
+
 EMOJI = re.compile("[\U0001f000-\U0001faff\u2600-\u27bf\u2b00-\u2bff\ufe0f\u200d]")
 
 
@@ -145,6 +173,74 @@ class Pending:
     actions: list[dict]
     done: bool = False
     results: list[str] = field(default_factory=list)
+    created: float = field(default_factory=time.monotonic)
+
+
+def plan_problem(actions: list[dict]) -> str | None:
+    """Why a whole plan is refused before it is shown, or None.
+
+    Checked on the raw actions, so an op off the list can't be dropped quietly
+    while the reply still promises it.
+    """
+    bad = sorted({str(a.get("op")) for a in actions if a.get("op") not in ACTIONS})
+    if bad:
+        return f"Refused: the plan asks for {', '.join(bad)}, which Vixen never does."
+    if any(plan_has_emoji(a) for a in actions):
+        return "Refused: the plan has emoji in it."
+    if len(actions) > PLAN_MAX_STEPS:
+        return f"Refused: {len(actions)} steps is more than {PLAN_MAX_STEPS} in one plan."
+    return None
+
+
+def role_power(r) -> list[str]:
+    """The NEVER_GRANT permissions a role holds."""
+    return sorted(n for n, v in r.permissions if v and n in NEVER_GRANT)
+
+
+def check_role_safe(r, my_top=None) -> None:
+    """Refuses a role a plan may not give, take, edit or delete."""
+    if r.is_default():
+        raise PermissionError("plans may not change the @everyone role")
+    if r.managed:
+        raise PermissionError(f"{r.name} is managed by a bot or integration")
+    power = role_power(r)
+    if power:
+        raise PermissionError(
+            f"{r.name} holds {', '.join(power)}; change that role by hand in Server Settings"
+        )
+    if my_top is not None and r.position >= my_top.position:
+        raise PermissionError(f"{r.name} is at or above Vixen's own top role")
+
+
+def check_channel_deletable(g, c) -> None:
+    for attr, what in (
+        ("rules_channel", "rules"),
+        ("system_channel", "system"),
+        ("public_updates_channel", "community updates"),
+    ):
+        keep = getattr(g, attr, None)
+        if keep is not None and keep.id == c.id:
+            raise PermissionError(f"#{c.name} is the server's {what} channel")
+
+
+def claude_env(environ) -> dict[str, str]:
+    """What the Claude subprocess may see: ENV_KEEP only (no token, no DB URLs)."""
+    return {k: v for k, v in environ.items() if k in ENV_KEEP}
+
+
+def load_switch(path: Path, default: bool) -> bool:
+    try:
+        return bool(json.loads(path.read_text(encoding="utf-8"))["enabled"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return default
+
+
+def save_switch(path: Path, enabled: bool) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"enabled": enabled}), encoding="utf-8")
+    except OSError:
+        log.warning("claude_switch_not_saved", path=str(path))
 
 
 def guild_snapshot(g: discord.Guild) -> str:
@@ -209,6 +305,13 @@ class ApproveView(discord.ui.View):
         if self.pending.done:
             await interaction.response.send_message("Already handled.", ephemeral=True)
             return
+        stop = self.cog.approval_problem(self.pending)
+        if stop:
+            self.pending.done = True
+            await interaction.response.edit_message(
+                content=_text(interaction) + f"\n\nNot applied: {stop}", view=None
+            )
+            return
         self.pending.done = True
         await interaction.response.edit_message(
             content=_text(interaction) + "\n\nApplying...", view=None
@@ -216,6 +319,9 @@ class ApproveView(discord.ui.View):
         results = await self.cog.apply(self.pending)
         text = "\n".join(results)[:1900]
         await interaction.followup.send(f"Done:\n{text}")
+
+    async def on_timeout(self) -> None:
+        self.pending.done = True  # an old plan can't be approved later
 
     @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
     async def cancel(self, interaction: discord.Interaction, _: discord.ui.Button):
@@ -232,7 +338,8 @@ class ClaudeBridge(commands.Cog):
         self.owner_id = int(s.owner_user_id or 0)
         managed = s.claude_managed_guilds
         self.managed = {int(x) for x in managed.replace(" ", "").split(",") if x.isdigit()}
-        self.enabled = s.claude_bridge.lower() != "off"
+        self.state_file = Path(s.claude_state_file or "data/claude_bridge.json")
+        self.enabled = load_switch(self.state_file, s.claude_bridge.lower() != "off")
         self.workdir = s.claude_workdir or str(Path.home() / "Github Stuff" / "alexandria")
         self.claude = shutil.which("claude") or "claude"
         self.local_chat: LocalChat | None = None
@@ -264,11 +371,11 @@ class ClaudeBridge(commands.Cog):
             await self.chat_only(m)
             return
         if text.lower() in ("!claude off", "claude off"):
-            self.enabled = False
-            await m.reply("Claude bridge is off.")
+            self.set_enabled(False)
+            await m.reply("Claude bridge is off. Plans already shown can't be approved.")
             return
         if text.lower() in ("!claude on", "claude on"):
-            self.enabled = True
+            self.set_enabled(True)
             await m.reply("Claude bridge is on.")
             return
         if not self.enabled or not text or text.startswith("!"):
@@ -285,6 +392,21 @@ class ClaudeBridge(commands.Cog):
                 )
                 return
         await self.deliver(m, out)
+
+    def set_enabled(self, on: bool) -> None:
+        self.enabled = on
+        save_switch(self.state_file, on)
+        log.info("claude_switch", enabled=on)
+
+    def approval_problem(self, p: Pending) -> str | None:
+        """Checked again when Approve is pressed: things may have changed since."""
+        if not self.owner_id:
+            return "no owner is set."
+        if not self.enabled:
+            return "the Claude bridge is off."
+        if p.guild_id not in self.managed:
+            return "that server is no longer on the managed list."
+        return None
 
     async def chat_only(self, m: discord.Message):
         """Everyone but the owner: chat only. No tools, no commands, no changes.
@@ -318,7 +440,7 @@ class ClaudeBridge(commands.Cog):
 
     async def run_claude(self, system: str, text: str, session_key: int | None) -> dict:
         """One headless Claude call. `session_key` resumes the conversation for that key."""
-        env = {k: v for k, v in os.environ.items() if k in ENV_KEEP}
+        env = claude_env(os.environ)
         # The system prompt goes in a file and the message on stdin, so neither can be
         # read as a command-line flag and the Windows command-line limit doesn't apply.
         with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as f:
@@ -376,19 +498,15 @@ class ClaudeBridge(commands.Cog):
     async def deliver(self, m: discord.Message, plan: dict):
         none = discord.AllowedMentions.none()
         reply = plan["reply"].strip() or "(no reply)"
-        actions = [a for a in plan["actions"] if a.get("op") in ACTIONS]
+        actions = list(plan["actions"])
         if not actions:
             await m.reply(reply[:1990], mention_author=False, allowed_mentions=none)
             return
         guild = self.resolve_guild(m, plan.get("guild"))
-        problem = None
-        if guild is None or guild.id not in self.managed:
+        problem = plan_problem(actions)
+        if problem is None and (guild is None or guild.id not in self.managed):
             name = guild.name if guild else plan.get("guild")
             problem = f"I can't change {name!r}: it isn't on the managed list."
-        elif any(plan_has_emoji(a) for a in actions):
-            problem = "Refused: the plan has emoji in it."
-        elif len(actions) > PLAN_MAX_STEPS:
-            problem = f"Refused: {len(actions)} steps is more than {PLAN_MAX_STEPS} in one plan."
         if problem or guild is None:
             await m.reply(
                 f"{reply[:1500]}\n\n{problem}", mention_author=False, allowed_mentions=none
@@ -413,13 +531,21 @@ class ClaudeBridge(commands.Cog):
         )
 
     def resolve_guild(self, m: discord.Message, name: str | None) -> discord.Guild | None:
+        """The server a plan is for: the message's own server, else by name.
+
+        An exact name wins; otherwise the name must match exactly one server.
+        A match that isn't managed is still returned, so the reply can say so.
+        """
         if m.guild:
             return m.guild
         cands = [g for g in self.bot.guilds if g.id in self.managed]
         if name:
-            for g in self.bot.guilds:
-                if name.lower() in g.name.lower():
-                    return g
+            key = name.strip().lower()
+            exact = [g for g in self.bot.guilds if g.name.lower() == key]
+            if len(exact) == 1:
+                return exact[0]
+            part = [g for g in self.bot.guilds if key in g.name.lower()]
+            return part[0] if len(part) == 1 else None
         return cands[0] if len(cands) == 1 else None
 
     @staticmethod
@@ -437,9 +563,14 @@ class ClaudeBridge(commands.Cog):
         g = self.bot.get_guild(p.guild_id)
         if g is None:
             return ["Server not found."]
+        stop = self.approval_problem(p)
+        if stop:
+            return [f"Not applied: {stop}"]
         out = []
         for i, a in enumerate(p.actions, 1):
             try:
+                if a.get("op") not in ACTIONS:
+                    raise PermissionError(f"{a.get('op')} is not an op Vixen runs")
                 missing = [k for k in ACTIONS[a["op"]] if not a.get(k)]
                 if missing:
                     raise ValueError(f"missing {', '.join(missing)}")
@@ -465,6 +596,13 @@ class ClaudeBridge(commands.Cog):
         r = discord.utils.find(lambda r: r.name.lower() == name.lower(), g.roles)
         if r is None:
             raise LookupError(f"no role {name!r}")
+        return r
+
+    def safe_role(self, g: discord.Guild, name: str) -> discord.Role:
+        """A role a plan may give, take, edit or delete (see check_role_safe)."""
+        r = self.role(g, name)
+        me = getattr(g, "me", None)
+        check_role_safe(r, me.top_role if me is not None else None)
         return r
 
     async def member(self, g: discord.Guild, who: str) -> discord.Member:
@@ -515,7 +653,9 @@ class ClaudeBridge(commands.Cog):
         await c.edit(**kw, reason="Approved Claude plan")
 
     async def op_delete_channel(self, g, a):
-        await self.chan(g, a["channel"]).delete(reason="Approved Claude plan")
+        c = self.chan(g, a["channel"])
+        check_channel_deletable(g, c)
+        await c.delete(reason="Approved Claude plan")
 
     def role_kw(self, a, base: discord.Permissions | None = None) -> dict:
         kw = {}
@@ -541,11 +681,11 @@ class ClaudeBridge(commands.Cog):
         await g.create_role(**self.role_kw(a), reason="Approved Claude plan")
 
     async def op_edit_role(self, g, a):
-        r = self.role(g, a["role"])
+        r = self.safe_role(g, a["role"])
         await r.edit(**self.role_kw(a, base=r.permissions), reason="Approved Claude plan")
 
     async def op_delete_role(self, g, a):
-        await self.role(g, a["role"]).delete(reason="Approved Claude plan")
+        await self.safe_role(g, a["role"]).delete(reason="Approved Claude plan")
 
     async def op_set_channel_permissions(self, g, a):
         allow = check_grantable(a.get("allow"))
@@ -564,14 +704,12 @@ class ClaudeBridge(commands.Cog):
         await c.set_permissions(t, overwrite=ow, reason="Approved Claude plan")
 
     async def op_add_member_role(self, g, a):
-        await (await self.member(g, a["member"])).add_roles(
-            self.role(g, a["role"]), reason="Approved Claude plan"
-        )
+        r = self.safe_role(g, a["role"])
+        await (await self.member(g, a["member"])).add_roles(r, reason="Approved Claude plan")
 
     async def op_remove_member_role(self, g, a):
-        await (await self.member(g, a["member"])).remove_roles(
-            self.role(g, a["role"]), reason="Approved Claude plan"
-        )
+        r = self.safe_role(g, a["role"])
+        await (await self.member(g, a["member"])).remove_roles(r, reason="Approved Claude plan")
 
     async def op_send_message(self, g, a):
         await self.chan(g, a["channel"]).send(

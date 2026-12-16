@@ -49,6 +49,8 @@ class Settings(BaseSettings):
     )
     claude_bridge: str = Field("on", description="on | off")
     claude_workdir: str = Field("", description="Folder the headless Claude call runs in")
+    # Remembers `claude off` across restarts. Empty means data/claude_bridge.json.
+    claude_state_file: str = Field("", description="Where the on/off switch is saved")
 
     # --- Local chat for everyone else (services/local_chat.py). Off by default. ---
     local_chat: str = Field("off", description="on | off")
