@@ -827,8 +827,12 @@ def export(snap: dict) -> str:
     from vixen.services.server_snapshot import Snapshot  # noqa: F401 (documentation)
 
     roles = []
+    left_out_roles: list[str] = []
     for r in sorted(snap["roles"].values(), key=lambda r: -r["position"]):
-        if r["managed"] or r["name"] == "@everyone":
+        if r["name"] == "@everyone":
+            continue
+        if r["managed"]:
+            left_out_roles.append(f"bot role {r['name']}: made by its bot, not by blueprints")
             continue
         d: dict = {"name": r["name"]}
         if r["color"] not in ("#000000", "0"):
@@ -871,7 +875,7 @@ def export(snap: dict) -> str:
                         )
         return sorted(set(out))
 
-    left_out: list[str] = []
+    left_out: list[str] = list(left_out_roles)
 
     def hidden_from(c: dict) -> list[str]:
         """Roles hidden from `c`. Also fills c["_deny_everyone"] and c["_lock"] (a role

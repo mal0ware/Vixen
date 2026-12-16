@@ -1446,8 +1446,12 @@ class ClaudeBridge(commands.Cog):
             if not allow_everyone:
                 raise PermissionError("plans may not change the @everyone role")
             return g.default_role
-        key = str(name).lstrip("@").lower()
-        found = [r for r in g.roles if r.name.lower() == key]
+        # The exact name first ("@Mods" is not "Mods"); "@Name" as a mention only if no role
+        # is called that exactly.
+        found = [r for r in g.roles if r.name.lower() == str(name).strip().lower()]
+        if not found:
+            key = str(name).strip().lstrip("@").lower()
+            found = [r for r in g.roles if r.name.lower() == key]
         if len(found) != 1:
             raise LookupError(
                 f"no role {name!r}" if not found else f"more than one role named {name!r}"
@@ -1497,7 +1501,9 @@ class ClaudeBridge(commands.Cog):
         ahead = ahead or {"role": {}, "category": {}, "channel": {}}
 
         def later(kind: str, name) -> str | None:
-            i = ahead[kind].get(str(name).lstrip("#@").strip().lower())
+            # The exact name first: "@Mods" is a different role from "Mods".
+            exact = str(name).strip().lower()
+            i = ahead[kind].get(exact) or ahead[kind].get(exact.lstrip("#@").strip())
             return f"{NEW}{i}" if i else None
 
         missing = [k for k in ACTIONS[a["op"]] if not a.get(k)]
