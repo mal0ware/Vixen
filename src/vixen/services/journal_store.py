@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vixen.models.journal import JournalEvent, JournalMessage, ServerSnapshot
@@ -64,7 +64,7 @@ async def record_edit(
 
 
 async def record_delete(s: AsyncSession, message_ids: list[int]) -> list[JournalMessage]:
-    """Mark messages deleted. Returns the rows that were known."""
+    """Mark messages deleted and drop their text at once. Returns the rows that were known."""
     if not message_ids:
         return []
     rows = list(
@@ -74,6 +74,7 @@ async def record_delete(s: AsyncSession, message_ids: list[int]) -> list[Journal
     )
     for r in rows:
         r.deleted = True
+        r.content = None  # a member deleted it: don't keep what they took back
     await s.flush()
     return rows
 
@@ -105,6 +106,25 @@ async def latest_snapshot(
     if at_or_before is not None:
         q = q.where(ServerSnapshot.taken_at <= at_or_before)
     row = (await s.execute(q.order_by(ServerSnapshot.taken_at.desc()).limit(1))).scalars().first()
+    return (row.taken_at, json.loads(row.data)) if row else None
+
+
+async def oldest_snapshot_since(
+    s: AsyncSession, guild_id: int, since: datetime
+) -> tuple[datetime, Snapshot] | None:
+    """The first snapshot taken at or after `since` (the baseline when none is older)."""
+    row = (
+        (
+            await s.execute(
+                select(ServerSnapshot)
+                .where(ServerSnapshot.guild_id == guild_id, ServerSnapshot.taken_at >= since)
+                .order_by(ServerSnapshot.taken_at.asc())
+                .limit(1)
+            )
+        )
+        .scalars()
+        .first()
+    )
     return (row.taken_at, json.loads(row.data)) if row else None
 
 
@@ -155,3 +175,29 @@ async def forget_old_text(s: AsyncSession, keep_days: int, now: datetime | None 
     )
     await s.flush()
     return int(res.rowcount or 0)
+
+
+async def prune(s: AsyncSession, retain_days: int, now: datetime | None = None) -> dict[str, int]:
+    """Delete message rows and events older than `retain_days`, and old snapshots.
+
+    Per server, the newest snapshot older than the cutoff is kept as a baseline.
+    """
+    cutoff = _now(now) - timedelta(days=retain_days)
+    m = await s.execute(delete(JournalMessage).where(JournalMessage.created_at < cutoff))
+    e = await s.execute(delete(JournalEvent).where(JournalEvent.at < cutoff))
+    keep = (
+        select(func.max(ServerSnapshot.id))
+        .where(ServerSnapshot.taken_at < cutoff)
+        .group_by(ServerSnapshot.guild_id)
+    )
+    keep_ids = [i for (i,) in (await s.execute(keep)).all()]
+    q = delete(ServerSnapshot).where(ServerSnapshot.taken_at < cutoff)
+    if keep_ids:
+        q = q.where(ServerSnapshot.id.not_in(keep_ids))
+    snaps = await s.execute(q)
+    await s.flush()
+    return {
+        "messages": int(m.rowcount or 0),
+        "events": int(e.rowcount or 0),
+        "snapshots": int(snaps.rowcount or 0),
+    }
