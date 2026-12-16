@@ -195,7 +195,10 @@ def _channel(d: Any, where: str) -> Channel:
         private_to=_names(d.get("private_to"), f"{where}.private_to"),
         private=_bool(d.get("private", False), f"{where}.private"),
         hidden_from=_names(d.get("hidden_from"), f"{where}.hidden_from"),
-        deny_everyone=_names(d.get("deny_everyone"), f"{where}.deny_everyone"),
+        deny_everyone=[
+            canonical(n, f"{where}.deny_everyone")
+            for n in _names(d.get("deny_everyone"), f"{where}.deny_everyone")
+        ],
         nsfw=_bool(d.get("nsfw", False), f"{where}.nsfw"),
     )
     if set(ch.deny_everyone) & {"view_channel", "read_messages"}:
@@ -246,7 +249,10 @@ def parse(text: str) -> Blueprint:
                 private_to=_names(c.get("private_to"), f"{w}.private_to"),
                 private=_bool(c.get("private", False), f"{w}.private") or bool(c.get("private_to")),
                 hidden_from=_names(c.get("hidden_from"), f"{w}.hidden_from"),
-                deny_everyone=_names(c.get("deny_everyone"), f"{w}.deny_everyone"),
+                deny_everyone=[
+                    canonical(n, f"{w}.deny_everyone")
+                    for n in _names(c.get("deny_everyone"), f"{w}.deny_everyone")
+                ],
                 channels=[
                     _channel(x, f"{w}.channels[{j}]") for j, x in enumerate(c.get("channels") or [])
                 ],
@@ -698,7 +704,10 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
                     "permissions instead of copying the category's (the category isn't changed)"
                 )
             elif len(notes) == before:
-                notes.append(f"category {c.name} already exists; new channels copy its permissions")
+                notes.append(
+                    f"category {c.name} already exists; new channels in it keep only its denies "
+                    "and the blueprint's own permissions"
+                )
         else:
             a = {"op": "create_category", "name": c.name}
             if c.private or lacks_view:

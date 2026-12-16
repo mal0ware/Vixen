@@ -328,6 +328,8 @@ class Pending:
     is_undo: bool = False  # built by Vixen to undo the last plan; may use UNDO_OPS
     undo_token: int = 0  # for an undo plan: the entry it undoes; for a plan: the entry it made
     is_undo_running: bool = False
+    blueprint: str | None = None  # a blueprint plan: re-checked against the live server
+    blueprint_actions: list[dict] | None = None  # what the dry run compiled to
 
 
 # ---------------------------------------------------------------------- pure checks
@@ -1043,11 +1045,34 @@ class ClaudeBridge(commands.Cog):
         log.info("claude_switch", enabled=on)
         return save_switch(self.state_file, on)
 
+    def blueprint_drift(self, p: Pending) -> str | None:
+        """A blueprint plan is compiled again from the live server at Approve: if anything
+        changed since the dry run (a role or channel made by hand, a second approval), the
+        plan would no longer be "only what's missing", so it is refused."""
+        g = self.bot.get_guild(p.guild_id)
+        if g is None or p.blueprint is None:
+            return None
+        try:
+            now = bpm.compile_plan(
+                bpm.parse(p.blueprint),
+                server_snapshot.take(g),
+                grantable=grantable,
+                gated=not getattr(g.default_role.permissions, "view_channel", True),
+            ).actions
+        except Exception as e:
+            return f"the blueprint no longer compiles ({e})"
+        if now != p.blueprint_actions:
+            return "the server changed since the dry run; run the blueprint again"
+        return None
+
     def approval_problem(self, p: Pending) -> str | None:
         """Checked at Approve: the live checks, plus the undo entry for an undo plan."""
         live = self.live_problem(p)
         if live:
             return live
+        drift = self.blueprint_drift(p)
+        if drift:
+            return drift
         if p.is_undo and self.undo_entry(p.guild_id, p.undo_token) is None:
             return "that undo was already used, replaced by a newer plan, or expired."
         return None
@@ -1347,7 +1372,16 @@ class ClaudeBridge(commands.Cog):
             await m.reply(part, mention_author=False, allowed_mentions=none)
         await m.reply(
             parts[-1],
-            view=ApproveView(self, Pending(guild.id, pinned, generation=gen)),
+            view=ApproveView(
+                self,
+                Pending(
+                    guild.id,
+                    pinned,
+                    generation=gen,
+                    blueprint=plan.get("blueprint") if from_blueprint else None,
+                    blueprint_actions=[dict(x) for x in actions] if from_blueprint else None,
+                ),
+            ),
             mention_author=False,
             allowed_mentions=none,
         )
@@ -1796,6 +1830,23 @@ class ClaudeBridge(commands.Cog):
                     out[-1] += f" ({inv})"
             except Exception as e:
                 out.append(f"{i}. FAILED {a['op']}: {type(e).__name__}: {e}")
+                log.info("claude_action", guild_id=g.id, op=a.get("op"), ok="FAILED")
+                if p.blueprint is not None:
+                    # Fail closed: a blueprint's later steps restrict what it creates, so a
+                    # failure could leave something more open than asked. Stop, and delete
+                    # what this plan made.
+                    out.append("Stopped: a blueprint step failed, so what it made is removed.")
+                    for inv in reversed(inverses):
+                        if inv.get("op") != "delete_created":
+                            continue
+                        try:
+                            await self.op_delete_created(g, inv)
+                            out.append(f"removed {inv['kind']} {inv['name']}")
+                        except Exception as e2:
+                            out.append(f"couldn't remove {inv['name']}: {e2}; remove it by hand")
+                    inverses = []
+                    break
+                continue
             log.info("claude_action", guild_id=g.id, op=a.get("op"), ok=out[-1].split(":")[0])
         if not p.is_undo:
             # Always replace: the Undo button belongs to this plan, or there is none.
