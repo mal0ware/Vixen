@@ -520,6 +520,9 @@ class ClaudeBridge(commands.Cog):
     async def ask_claude(self, m: discord.Message, text: str) -> dict:
         guilds = self.target_guilds(m)
         snapshot = "\n\n".join(guild_snapshot(g) for g in guilds) or "(no server context)"
+        recent = await self.journal_context(guilds)
+        if recent:
+            snapshot += "\n\n" + recent
         if len(snapshot) > SNAPSHOT_MAX:
             snapshot = snapshot[:SNAPSHOT_MAX] + "\n(snapshot cut)"
         managed = ", ".join(g.name for g in self.bot.guilds if g.id in self.managed) or "none"
@@ -533,6 +536,27 @@ class ClaudeBridge(commands.Cog):
         tools = "" if m.guild else "Read,Grep,Glob"
         data = await self.run_claude(system, text, session_key=m.channel.id, tools=tools)
         return normalise_plan(data)
+
+    async def journal_context(self, guilds) -> str:
+        """The journal's "what changed this week" for each server, if the journal runs.
+
+        Read-only. Every line is cleaned like the rest of the snapshot, since it
+        quotes names members wrote.
+        """
+        journal = self.bot.get_cog("Journal") if hasattr(self.bot, "get_cog") else None
+        if journal is None:
+            return ""
+        parts = []
+        for g in guilds:
+            if not journal.watching(g.id):
+                continue
+            try:
+                text = await journal.report(g, 7)
+            except Exception:
+                log.exception("claude_journal_context_failed")
+                continue
+            parts.append("Journal:\n" + "\n".join(clean(x) for x in text.splitlines()))
+        return "\n\n".join(parts)
 
     def claude_cmd(self, sys_file: str, tools: str) -> list[str]:
         return [

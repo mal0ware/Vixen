@@ -9,7 +9,14 @@ from discord.ext import commands
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-COGS = ["cogs.community", "cogs.roles", "cogs.claude_bridge", "cogs.help_cog", "cogs.ask_vixen"]
+COGS = [
+    "cogs.community",
+    "cogs.roles",
+    "cogs.claude_bridge",
+    "cogs.journal",
+    "cogs.help_cog",
+    "cogs.ask_vixen",
+]
 
 
 def walk(cmd):

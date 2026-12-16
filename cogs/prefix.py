@@ -36,21 +36,16 @@ class PrefixCog(commands.Cog):
     ) -> None:
         # Defensive permission check (see module docstring).
         if (
-            interaction.guild is None
-            or not interaction.user.guild_permissions.administrator  # type: ignore[union-attr]
+            interaction.guild is None or not interaction.user.guild_permissions.administrator  # type: ignore[union-attr]
         ):
-            await interaction.response.send_message(
-                "Admin only.", ephemeral=True
-            )
+            await interaction.response.send_message("Admin only.", ephemeral=True)
             return
 
         try:
             async with get_session() as session:
                 await set_prefix(session, interaction.guild.id, new_prefix)
         except ValueError as e:
-            await interaction.response.send_message(
-                f"Invalid prefix: {e}", ephemeral=True
-            )
+            await interaction.response.send_message(f"Invalid prefix: {e}", ephemeral=True)
             return
 
         await interaction.response.send_message(
