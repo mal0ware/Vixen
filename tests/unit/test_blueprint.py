@@ -180,10 +180,17 @@ def test_existing_roles_can_be_named_in_private_to():
     ]
 
 
-def test_private_voice_is_refused_for_now():
-    text = "name: x\nchannels: [{name: v, type: voice, private_to: [Staff]}]"
-    with pytest.raises(bp.BlueprintError, match="voice"):
-        bp.compile_plan(bp.parse(text), snapshot())
+def test_private_voice_channels_are_supported():
+    text = (
+        "name: x\nroles: [{name: Staff}]\nchannels: [{name: v, type: voice, private_to: [Staff]}]"
+    )
+    out = bp.compile_plan(bp.parse(text), snapshot())
+    assert out.actions[1] == {
+        "op": "create_voice_channel",
+        "name": "v",
+        "private": True,
+        "private_to_roles": ["Staff"],
+    }
 
 
 # ---------------------------------------------------------------- exporting

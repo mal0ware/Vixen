@@ -21,6 +21,7 @@ Format (every key but `name` is optional):
       - name: Info
         private_to: [Staff]          # only these roles (and Vixen) can see it
         private: true                # hidden from @everyone (implied by private_to)
+        hidden_from: [Newbies]       # these roles can't see it
         channels:
           - {name: rules, topic: "Read me first", read_only: true}
           - {name: lounge, type: voice}
@@ -33,12 +34,15 @@ server like that one" is: export the first, check it, apply it to the second.
 
 from __future__ import annotations
 
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
 import yaml
 
-MAX_BYTES = 20_000
+from vixen.services.embeds import has_emoji
+
+MAX_BYTES = 64_000
 MAX_ROLES = 30
 MAX_CATEGORIES = 20
 MAX_CHANNELS = 100
@@ -46,8 +50,8 @@ MAX_NAME = 100
 MAX_TOPIC = 1024
 
 ROLE_KEYS = {"name", "color", "hoist", "mentionable", "permissions"}
-CATEGORY_KEYS = {"name", "private", "private_to", "channels"}
-CHANNEL_KEYS = {"name", "type", "topic", "read_only", "private", "private_to"}
+CATEGORY_KEYS = {"name", "private", "private_to", "hidden_from", "channels"}
+CHANNEL_KEYS = {"name", "type", "topic", "read_only", "private", "private_to", "hidden_from"}
 TOP_KEYS = {"name", "roles", "categories", "channels"}
 
 
@@ -63,6 +67,7 @@ class Channel:
     read_only: bool = False
     private_to: list[str] = field(default_factory=list)
     private: bool = False
+    hidden_from: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -70,6 +75,7 @@ class Category:
     name: str
     private_to: list[str] = field(default_factory=list)
     private: bool = False
+    hidden_from: list[str] = field(default_factory=list)
     channels: list[Channel] = field(default_factory=list)
 
 
@@ -138,6 +144,7 @@ def _channel(d: Any, where: str) -> Channel:
         read_only=_bool(d.get("read_only", False), f"{where}.read_only"),
         private_to=_names(d.get("private_to"), f"{where}.private_to"),
         private=_bool(d.get("private", False), f"{where}.private"),
+        hidden_from=_names(d.get("hidden_from"), f"{where}.hidden_from"),
     )
     ch.private = ch.private or bool(ch.private_to)
     if kind == "voice" and (ch.topic or ch.read_only):
@@ -175,6 +182,7 @@ def parse(text: str) -> Blueprint:
                 name=_str(c.get("name"), f"{w}.name"),
                 private_to=_names(c.get("private_to"), f"{w}.private_to"),
                 private=_bool(c.get("private", False), f"{w}.private") or bool(c.get("private_to")),
+                hidden_from=_names(c.get("hidden_from"), f"{w}.hidden_from"),
                 channels=[
                     _channel(x, f"{w}.channels[{j}]") for j, x in enumerate(c.get("channels") or [])
                 ],
@@ -183,6 +191,13 @@ def parse(text: str) -> Blueprint:
     bp.channels = [_channel(x, f"channels[{j}]") for j, x in enumerate(d.get("channels") or [])]
     check_limits(bp)
     return bp
+
+
+def odd_name(name: str) -> bool:
+    """Emoji, symbols or invisible characters: plans refuse these, so blueprints skip them."""
+    if has_emoji(name):
+        return True
+    return any(unicodedata.category(ch) in ("So", "Cf", "Co", "Cs", "Cc") for ch in name)
 
 
 def chan_key(name: str) -> str:
@@ -240,12 +255,14 @@ def _hidden(snap: dict, c: dict) -> bool:
     return not server_view and "read_messages" not in ow.get("allow", [])
 
 
-def compile_plan(bp: Blueprint, snap: dict, grantable=None) -> Compiled:
+def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False) -> Compiled:
     """Plan steps that create what the blueprint has and the server lacks.
 
     Existing things are left alone; differences are listed in notes so the
     owner sees them, but a blueprint never edits or deletes. `grantable(name)`
     says which permissions a plan may grant; the rest are dropped with a note.
+    On a `gated` server (@everyone can't see channels server-wide) View Channel
+    is dropped from roles too. Names with emoji or symbols are skipped with a note.
     """
     actions: list[dict] = []
     notes: list[str] = []
@@ -254,7 +271,21 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None) -> Compiled:
     cats = {c["name"].lower(): c for c in snap["channels"].values() if c["type"] == "category"}
     planned_roles = set(roles)
 
+    def hide_steps(name: str, hidden: list[str]) -> None:
+        for role in check_roles(hidden, f"{name} hidden_from"):
+            actions.append(
+                {
+                    "op": "set_channel_permissions",
+                    "channel": name,
+                    "target": role,
+                    "deny": ["view_channel"],
+                }
+            )
+
     for r in bp.roles:
+        if odd_name(r.name):
+            notes.append(f"role {r.name!r} skipped: emoji or symbols in the name")
+            continue
         have = roles.get(r.name.lower())
         if have is None:
             a: dict = {"op": "create_role", "name": r.name}
@@ -265,6 +296,12 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None) -> Compiled:
             if r.mentionable:
                 a["mentionable"] = True
             perms = list(r.permissions)
+            if gated and {"view_channel", "read_messages"} & set(perms):
+                perms = [n for n in perms if n not in ("view_channel", "read_messages")]
+                notes.append(
+                    f"@{r.name}: View Channel left out (this server hides channels "
+                    "from @everyone); grant by hand if wanted"
+                )
             if grantable is not None:
                 dropped = [n for n in perms if not grantable(n)]
                 perms = [n for n in perms if grantable(n)]
@@ -288,6 +325,9 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None) -> Compiled:
         return names
 
     def channel_steps(ch: Channel, category: str | None, inherit: tuple | None = None) -> None:
+        if odd_name(ch.name):
+            notes.append(f"#{ch.name} skipped: emoji or symbols in the name")
+            return
         have = chans.get(chan_key(ch.name))
         if have is not None:
             notes.append(f"#{ch.name} already exists; left as it is")
@@ -302,12 +342,12 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None) -> Compiled:
         if inherit is not None and not private:
             private, roles_ = inherit  # the category is public; the blueprint wants it private
         if private:
-            if ch.type == "voice":
-                raise BlueprintError(f"#{ch.name}: private voice channels aren't supported yet")
             a["private"] = True
             if roles_:
                 a["private_to_roles"] = check_roles(roles_, f"#{ch.name}")
         actions.append(a)
+        if ch.hidden_from:
+            hide_steps(ch.name, ch.hidden_from)
         if ch.read_only:
             actions.append(
                 {
@@ -319,6 +359,9 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None) -> Compiled:
             )
 
     for c in bp.categories:
+        if odd_name(c.name):
+            notes.append(f"category {c.name!r} and its channels skipped: emoji or symbols")
+            continue
         inherit = None
         have = cats.get(c.name.lower())
         if have is not None:
@@ -337,6 +380,8 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None) -> Compiled:
                 if c.private_to:
                     a["private_to_roles"] = check_roles(c.private_to, f"category {c.name}")
             actions.append(a)
+            if c.hidden_from:
+                hide_steps(c.name, c.hidden_from)
         for ch in c.channels:
             channel_steps(ch, c.name, inherit)
     for ch in bp.channels:
@@ -381,6 +426,20 @@ def export(snap: dict) -> str:
                     out.append(role["name"])
         return sorted(out)
 
+    left_out: list[str] = []
+
+    def hidden_from(c: dict) -> list[str]:
+        out = []
+        for key, pair in c.get("overwrites", {}).items():
+            kind, _, rid = key.partition(":")
+            if kind == "member":
+                left_out.append(f"#{c['name']}: a permission set for one member")
+            elif kind == "role" and rid != everyone_id and "read_messages" in pair["deny"]:
+                role = snap["roles"].get(rid)
+                if role and not role["managed"]:
+                    out.append(role["name"])
+        return sorted(set(out))
+
     def channel(c: dict) -> dict:
         d: dict = {"name": c["name"]}
         if c["type"] == "voice":
@@ -395,6 +454,9 @@ def export(snap: dict) -> str:
             p = private_to(c)
             if p:
                 d["private_to"] = p
+        h = hidden_from(c)
+        if h:
+            d["hidden_from"] = h
         return d
 
     by_pos = sorted(chans.items(), key=lambda kv: kv[1]["position"])
@@ -408,6 +470,9 @@ def export(snap: dict) -> str:
             p = private_to(c)
             if p:
                 d["private_to"] = p
+        h = hidden_from(c)
+        if h:
+            d["hidden_from"] = h
         d["channels"] = [
             channel(x) for _, x in by_pos if x["category"] == cid and x["type"] in ("text", "voice")
         ]
@@ -415,6 +480,9 @@ def export(snap: dict) -> str:
     loose = [
         channel(x) for _, x in by_pos if x["category"] is None and x["type"] in ("text", "voice")
     ]
+    for c in chans.values():
+        if c["type"] not in ("text", "voice", "category"):
+            left_out.append(f"#{c['name']}: {c['type']} channels aren't in blueprints yet")
     out: dict = {"name": snap["name"]}
     if roles:
         out["roles"] = roles
@@ -422,4 +490,9 @@ def export(snap: dict) -> str:
         out["categories"] = categories
     if loose:
         out["channels"] = loose
-    return yaml.safe_dump(out, sort_keys=False, allow_unicode=True, width=100)
+    body = yaml.safe_dump(out, sort_keys=False, allow_unicode=True, width=100)
+    head = "".join(f"# Left out: {x}\n" for x in sorted(set(left_out)))
+    text = head + body
+    if len(text.encode("utf-8")) > MAX_BYTES:
+        text = f"# Warning: larger than {MAX_BYTES} bytes; split it before applying.\n" + text
+    return text
