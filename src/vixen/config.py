@@ -52,6 +52,11 @@ class Settings(BaseSettings):
     # Remembers `claude off` across restarts. Empty means data/claude_bridge.json.
     claude_state_file: str = Field("", description="Where the on/off switch is saved")
 
+    # --- Journal (cogs/journal.py): Architect phase 1, read-only ---
+    # Servers to record. Empty means the Claude-managed servers. Others are never recorded.
+    journal_guilds: str = Field("", description="Comma-separated server IDs to journal")
+    journal_keep_days: int = Field(30, description="Days message text is kept")
+
     # --- Local chat for everyone else (services/local_chat.py). Off by default. ---
     local_chat: str = Field("off", description="on | off")
     # The normal (not abliterated) model: in the 2026-12-15 persona test it held every line

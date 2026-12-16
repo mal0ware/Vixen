@@ -6,6 +6,7 @@ from .base import Base, TimestampMixin
 from .community import GuildConfig, LevelReward, MemberXP, ModCase, ScheduledPost, Ticket
 from .guild import Guild
 from .inventory import InventoryItem
+from .journal import JournalEvent, JournalMessage, ServerSnapshot
 from .lottery import LotteryEntry
 from .reminder import Reminder
 from .snipe import SnipeScore
@@ -17,12 +18,15 @@ __all__ = [
     "Guild",
     "GuildConfig",
     "InventoryItem",
+    "JournalEvent",
+    "JournalMessage",
     "LevelReward",
     "LotteryEntry",
     "MemberXP",
     "ModCase",
     "Reminder",
     "ScheduledPost",
+    "ServerSnapshot",
     "SnipeScore",
     "Ticket",
     "TimestampMixin",
