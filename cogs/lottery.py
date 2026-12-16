@@ -49,7 +49,9 @@ class LotteryCog(commands.Cog):
         count: int = 1,
     ) -> None:
         if count <= 0:
-            await interaction.response.send_message("Count must be positive.", ephemeral=True)
+            await interaction.response.send_message(
+                "Count must be positive.", ephemeral=True
+            )
             return
 
         remaining = await try_acquire(interaction.user.id, "lottery_enter")
@@ -63,7 +65,9 @@ class LotteryCog(commands.Cog):
             async with get_session() as session:
                 new_total = await enter(session, interaction.user.id, count)
         except InvalidAmountError:
-            await interaction.response.send_message("Count must be positive.", ephemeral=True)
+            await interaction.response.send_message(
+                "Count must be positive.", ephemeral=True
+            )
             return
         except InsufficientItemsError as e:
             await interaction.response.send_message(
@@ -113,9 +117,12 @@ class LotteryCog(commands.Cog):
         # command from non-admins in Discord's UI, but a server admin
         # could still grant it via channel overrides. Re-check here.
         if (
-            interaction.guild is None or not interaction.user.guild_permissions.administrator  # type: ignore[union-attr]
+            interaction.guild is None
+            or not interaction.user.guild_permissions.administrator  # type: ignore[union-attr]
         ):
-            await interaction.response.send_message("Admin only.", ephemeral=True)
+            await interaction.response.send_message(
+                "Admin only.", ephemeral=True
+            )
             return
 
         try:
