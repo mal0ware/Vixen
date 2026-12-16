@@ -702,6 +702,17 @@ def overwrite_undo_problem(
     return None
 
 
+def role_undo_problem(g, r, old_perms: int) -> str | None:
+    """Why putting a role's permissions back to `old_perms` would be refused, or None."""
+    old = discord.Permissions(old_perms)
+    if old.value & ~GRANTABLE_MASK:
+        return "the old permissions include a power; restore by hand"
+    gated = not getattr(g.default_role.permissions, "view_channel", True)
+    if gated and old.view_channel and not r.permissions.view_channel:
+        return "@everyone can't see channels server-wide here; grant View Channel by hand"
+    return None
+
+
 def wrap_long(text: str, size: int) -> str:
     """Results only: break any line longer than `size` so nothing after it is lost."""
     out = []
@@ -1167,6 +1178,7 @@ class ClaudeBridge(commands.Cog):
         max_steps = PLAN_MAX_STEPS
         notes: list[str] = []
         from_blueprint = False
+        copied = False
         if actions and plan.get("blueprint"):
             await m.reply(
                 f"{reply[:1500]}\n\nRefused: the answer had both steps and a blueprint. "
@@ -1186,6 +1198,7 @@ class ClaudeBridge(commands.Cog):
                 )
                 return
             plan = {**plan, "blueprint": bpm.export(server_snapshot.take(src[0]))}
+            copied = True
         if not actions and plan.get("blueprint"):
             if m.guild is not None:
                 # A blueprint plan and its notes can name private channels and roles.
@@ -1224,8 +1237,9 @@ class ClaudeBridge(commands.Cog):
             actions, max_steps = compiled.actions, BLUEPRINT_MAX_STEPS
             from_blueprint = True
             # What the source couldn't express (export's "# Left out" lines) is shown too.
+            label = "" if copied else "From the file: "
             notes = [
-                line.lstrip("# ").strip()
+                label + line.lstrip("# ").strip()
                 for line in plan["blueprint"].splitlines()
                 if line.startswith(("# Left out:", "# Not covered", "# Warning", "# Note"))
             ] + notes
@@ -1581,6 +1595,12 @@ class ClaudeBridge(commands.Cog):
             kw = self.role_kw(a, base=r.permissions)
             if "permissions" in kw:
                 out.append("permissions " + perm_change(r.permissions, kw["permissions"]))
+                gated = not getattr(g.default_role.permissions, "view_channel", True)
+                if gated and r.permissions.view_channel and not kw["permissions"].view_channel:
+                    out.append(
+                        "members with only this role may lose every channel; undo can't "
+                        "reverse this, grant View Channel back by hand"
+                    )
         elif (
             op == "set_channel_permissions" and is_new(ids["target"]) and not is_new(ids["channel"])
         ):
@@ -2122,6 +2142,9 @@ class ClaudeBridge(commands.Cog):
             if live(k) != a["_after"][k]:
                 skipped.append(k)
                 continue
+            if k == "category" and old and g.get_channel(old) is None:
+                skipped.append("category (the old one is gone)")
+                continue
             kw[k] = g.get_channel(old) if (k == "category" and old) else old
         if kw:
             await c.edit(**kw, reason="Undo of an approved Claude plan")
@@ -2138,17 +2161,9 @@ class ClaudeBridge(commands.Cog):
                 skipped.append(k)
                 continue
             if k == "permissions":
-                if old & ~GRANTABLE_MASK:
-                    raise PermissionError("the old permissions include a power; restore by hand")
-                gated = not getattr(g.default_role.permissions, "view_channel", True)
-                if (
-                    gated
-                    and discord.Permissions(old).view_channel
-                    and not r.permissions.view_channel
-                ):
-                    raise PermissionError(
-                        "@everyone can't see channels server-wide here; grant View Channel by hand"
-                    )
+                why = role_undo_problem(g, r, old)
+                if why:
+                    raise PermissionError(why)
                 kw[k] = discord.Permissions(old)
             elif k == "colour":
                 kw[k] = discord.Colour(old)
@@ -2243,6 +2258,24 @@ class ClaudeBridge(commands.Cog):
                 if live.get(k) != new:
                     parts.append(f"{k}: changed since, left alone")
                     continue
+                if k == "category":
+                    gone = old is not None and g.get_channel(old) is None
+                    if gone:
+                        parts.append("category: the old one is gone, left alone")
+                        continue
+                    old_name = (
+                        getattr(g.get_channel(old), "name", "no category") if old else "no category"
+                    )
+                    new_name = (
+                        getattr(g.get_channel(new), "name", "no category") if new else "no category"
+                    )
+                    parts.append(f"category: {new_name} to {old_name}")
+                    continue
+                if k == "permissions" and op == "restore_role" and obj is not None:
+                    why = role_undo_problem(g, obj, old)
+                    if why:
+                        parts.append(f"permissions: will be refused ({why})")
+                        continue
                 if k == "permissions":
                     parts.append(
                         "permissions "

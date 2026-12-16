@@ -267,9 +267,17 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
     actions: list[dict] = []
     notes: list[str] = []
     roles = _lower_index(snap["roles"])
+    cat_names = {
+        cid: c["name"].lower() for cid, c in snap["channels"].items() if c["type"] == "category"
+    }
     chans = {
-        # voice and stage are "voice"; text, announcement and the rest are "text"
-        ("voice" if c["type"] in ("voice", "stage_voice") else "text", chan_key(c["name"])): c
+        # (category, kind, name): voice and stage are "voice", text, announcement and the
+        # rest are "text"; a channel only matches one in the same category.
+        (
+            cat_names.get(c["category"]) if c.get("category") else None,
+            "voice" if c["type"] in ("voice", "stage_voice") else "text",
+            chan_key(c["name"]),
+        ): c
         for c in snap["channels"].values()
         if c["type"] != "category"
     }
@@ -404,7 +412,14 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
             private, roles_ = True, list(cat.private_to)  # the category's privacy, made explicit
         if cat is not None and cat_exists:
             hidden = sorted(set(hidden) | set(cat.hidden_from))
-        have = chans.get((ch.type, chan_key(ch.name)))
+        odd_hidden = [n for n in hidden if odd_name(n)]
+        if odd_hidden:
+            notes.append(
+                f"#{ch.name} skipped: it should be hidden from {', '.join(odd_hidden)}, whose "
+                "name has emoji or symbols; create it by hand"
+            )
+            return
+        have = chans.get((category.lower() if category else None, ch.type, chan_key(ch.name)))
         if have is not None:
             before = len(notes)
             visibility_notes(f"#{ch.name}", have, private, roles_, hidden)
@@ -447,6 +462,13 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
     for c in bp.categories:
         if odd_name(c.name):
             notes.append(f"category {c.name!r} and its channels skipped: emoji or symbols")
+            continue
+        odd_hidden = [n for n in c.hidden_from if odd_name(n)]
+        if odd_hidden:
+            notes.append(
+                f"category {c.name} and its channels skipped: it should be hidden from "
+                f"{', '.join(odd_hidden)}, whose name has emoji or symbols; create it by hand"
+            )
             continue
         have = cats.get(c.name.lower())
         if have is not None:
@@ -532,6 +554,8 @@ def export(snap: dict) -> str:
                 role = snap["roles"].get(rid)
                 if role and not role["managed"]:
                     out.append(role["name"])
+                elif role:
+                    left_out.append(f"#{c['name']}: hidden from the bot role {role['name']}")
             if kind == "role":
                 # What the blueprint keys express: View allow/deny, and @everyone's Send deny.
                 allow = set(pair["allow"]) - {"read_messages"}
@@ -587,6 +611,37 @@ def export(snap: dict) -> str:
     for c in chans.values():
         if c["type"] not in ("text", "voice", "category"):
             left_out.append(f"#{c['name']}: {c['type']} channels aren't in blueprints yet")
+
+    def trim(items: list[dict], key, what: str, limit: int | None = None) -> list[dict]:
+        seen: set = set()
+        kept = []
+        for d in items:
+            k = key(d)
+            if k in seen:
+                left_out.append(f"{what} {d['name']!r}: a second one with the same name")
+                continue
+            if limit is not None and len(kept) >= limit:
+                left_out.append(f"{what} {d['name']!r}: past the limit of {limit}")
+                continue
+            seen.add(k)
+            kept.append(d)
+        return kept
+
+    roles = trim(roles, lambda d: d["name"].lower(), "role", MAX_ROLES)
+    categories = trim(categories, lambda d: d["name"].lower(), "category", MAX_CATEGORIES)
+    budget = [MAX_CHANNELS]
+
+    def chan_trim(items: list[dict]) -> list[dict]:
+        kept = trim(items, lambda d: (d.get("type", "text"), chan_key(d["name"])), "channel")
+        room = max(0, budget[0])
+        for d in kept[room:]:
+            left_out.append(f"channel {d['name']!r}: past the limit of {MAX_CHANNELS}")
+        budget[0] -= len(kept[:room])
+        return kept[:room]
+
+    for d in categories:
+        d["channels"] = chan_trim(d["channels"])
+    loose = chan_trim(loose)
     out: dict = {"name": snap["name"]}
     if roles:
         out["roles"] = roles
