@@ -327,27 +327,68 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
     def check_roles(names: list[str], where: str) -> list[str]:
         unknown = [n for n in names if n.lower() not in planned_roles]
         if unknown:
-            raise BlueprintError(f"{where}: unknown role(s) {', '.join(unknown)}")
+            why = (
+                " (names with emoji or symbols are skipped)" if any(map(odd_name, unknown)) else ""
+            )
+            raise BlueprintError(f"{where}: unknown role(s) {', '.join(unknown)}{why}")
         return names
 
+    role_ids = {r["name"].lower(): rid for rid, r in snap["roles"].items()}
+
+    def visibility_notes(
+        label: str, have: dict, private: bool, to: list[str], hidden_from: list[str]
+    ) -> None:
+        """What an existing channel or category shows that the blueprint would hide."""
+        if private and not _hidden(snap, have):
+            notes.append(
+                f"{label} already exists and is PUBLIC, but the blueprint wants it "
+                "private; left as it is, change it by hand"
+            )
+            return
+        ows = have.get("overwrites", {})
+
+        def sees(rid: str) -> bool:
+            pair = ows.get(f"role:{rid}", {})
+            if "read_messages" in pair.get("deny", []):
+                return False
+            return "read_messages" in pair.get("allow", []) or not _hidden(snap, have)
+
+        for name in hidden_from:
+            rid = role_ids.get(name.lower())
+            if rid is not None and sees(rid):
+                notes.append(
+                    f"{label} already exists and is VISIBLE to @{name}, which the "
+                    "blueprint hides; change it by hand"
+                )
+        if private:
+            allowed = {name.lower() for name in to}
+            for key, pair in ows.items():
+                kind, _, rid = key.partition(":")
+                role = snap["roles"].get(rid)
+                if kind == "role" and role and "read_messages" in pair.get("allow", []):
+                    if role["name"].lower() not in allowed and role["name"] != "@everyone":
+                        notes.append(
+                            f"{label} already exists and is also visible to "
+                            f"@{role['name']}; change it by hand if that's wrong"
+                        )
+
     def channel_steps(
-        ch: Channel,
-        category: str | None,
-        inherit: tuple | None = None,
-        own: Category | None = None,
+        ch: Channel, category: str | None, cat: Category | None = None, cat_exists: bool = False
     ) -> None:
         if odd_name(ch.name):
             notes.append(f"#{ch.name} skipped: emoji or symbols in the name")
             return
+        private, roles_ = ch.private, list(ch.private_to)
+        hidden = list(ch.hidden_from)
+        if cat is not None and not private and cat.private and cat_exists:
+            private, roles_ = True, list(cat.private_to)  # the category's privacy, made explicit
+        if cat is not None and cat_exists:
+            hidden = sorted(set(hidden) | set(cat.hidden_from))
         have = chans.get(chan_key(ch.name))
         if have is not None:
-            wants_private = ch.private or (own is not None and own.private)
-            if wants_private and not _hidden(snap, have):
-                notes.append(
-                    f"#{ch.name} already exists and is PUBLIC, but the blueprint wants it "
-                    "private; left as it is, change it by hand"
-                )
-            else:
+            before = len(notes)
+            visibility_notes(f"#{ch.name}", have, private, roles_, hidden)
+            if len(notes) == before:
                 notes.append(f"#{ch.name} already exists; left as it is")
             return
         op = "create_voice_channel" if ch.type == "voice" else "create_text_channel"
@@ -356,17 +397,10 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
             a["category"] = category
         if ch.topic:
             a["topic"] = ch.topic
-        private, roles_ = ch.private, list(ch.private_to)
-        hidden = list(ch.hidden_from)
-        if inherit is not None and not private:
-            private, roles_ = inherit  # the category is public; the blueprint wants it private
-        if own is not None:
-            # The category already exists, so its permissions may not be the blueprint's.
-            # Give the channel the blueprint's own permissions instead of copying them.
+        if cat_exists and (private or hidden):
+            # The category is already on the server, so its permissions may not be the
+            # blueprint's: the channel gets the blueprint's own instead of copying them.
             a["own_permissions"] = True
-            if not private and own.private:
-                private, roles_ = True, list(own.private_to)
-            hidden = sorted(set(hidden) | set(own.hidden_from))
         if private:
             a["private"] = True
             if roles_:
@@ -388,18 +422,18 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
         if odd_name(c.name):
             notes.append(f"category {c.name!r} and its channels skipped: emoji or symbols")
             continue
-        inherit = None
-        own = None
         have = cats.get(c.name.lower())
         if have is not None:
+            before = len(notes)
+            visibility_notes(
+                f"category {c.name}", have, c.private, list(c.private_to), list(c.hidden_from)
+            )
             if c.private or c.hidden_from:
-                own = c
                 notes.append(
-                    f"category {c.name} already exists with its own permissions; its new "
-                    "channels get the blueprint's permissions instead of copying the "
-                    "category's (the category itself isn't changed)"
+                    f"category {c.name} already exists; its new channels get the blueprint's "
+                    "permissions instead of copying the category's (the category isn't changed)"
                 )
-            else:
+            elif len(notes) == before:
                 notes.append(f"category {c.name} already exists; new channels copy its permissions")
         else:
             a = {"op": "create_category", "name": c.name}
@@ -411,7 +445,7 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
             if c.hidden_from:
                 hide_steps(c.name, c.hidden_from)
         for ch in c.channels:
-            channel_steps(ch, c.name, inherit, own)
+            channel_steps(ch, c.name, c, have is not None)
     for ch in bp.channels:
         channel_steps(ch, None)
     if any(a["op"] == "create_role" for a in actions):
@@ -474,8 +508,8 @@ def export(snap: dict) -> str:
                 # What the blueprint keys express: View allow/deny, and @everyone's Send deny.
                 allow = set(pair["allow"]) - {"read_messages"}
                 deny = set(pair["deny"]) - {"read_messages"}
-                if rid == everyone_id:
-                    deny -= {"send_messages"}
+                if rid == everyone_id and c["type"] != "voice":
+                    deny -= {"send_messages"}  # expressed as read_only
                 extra = [f"allow {n}" for n in sorted(allow)] + [f"deny {n}" for n in sorted(deny)]
                 if extra:
                     who = snap["roles"].get(rid, {}).get("name", rid)

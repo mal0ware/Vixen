@@ -85,7 +85,7 @@ def test_existing_public_category_makes_new_channels_private():
     (step,) = out.actions
     assert step["private"] is True and step["private_to_roles"] == ["Staff"]
     assert step["own_permissions"] is True  # doesn't copy the public category's permissions
-    assert any("its own permissions" in n for n in out.notes)
+    assert any("get the blueprint's permissions" in n for n in out.notes)
 
 
 def test_channel_names_compare_the_way_discord_stores_them():
