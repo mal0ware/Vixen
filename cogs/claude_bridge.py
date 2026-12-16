@@ -105,8 +105,8 @@ ACTIONS = {
 # Every key a step may carry. A step with any other key is refused whole, so a
 # key can't smuggle text into the shown plan.
 KEYS = {
-    "create_category": {"name", "private_to_roles"},
-    "create_text_channel": {"name", "category", "topic", "private_to_roles"},
+    "create_category": {"name", "private", "private_to_roles"},
+    "create_text_channel": {"name", "category", "topic", "private", "private_to_roles"},
     "create_voice_channel": {"name", "category"},
     "edit_channel": {"channel", "name", "topic", "category", "position"},
     "delete_channel": {"channel"},
@@ -374,7 +374,7 @@ def check_grantable(names) -> list[str]:
     return out
 
 
-BOOL_KEYS = ("hoist", "mentionable")
+BOOL_KEYS = ("hoist", "mentionable", "private")
 LIST_KEYS = ("permissions", "grant", "revoke", "allow", "deny", "private_to_roles")
 
 
@@ -473,15 +473,24 @@ def check_not_restricting(g, r) -> None:
         )
 
 
+def is_private(g, c) -> bool:
+    """@everyone can't see this channel: its own overwrite denies it, or @everyone
+    lacks View Channel server-wide (a gated server) and the overwrite doesn't allow it."""
+    ow = c.overwrites_for(g.default_role)
+    if ow.view_channel is False:
+        return True
+    server = getattr(getattr(g.default_role, "permissions", None), "view_channel", True)
+    return not server and ow.view_channel is not True
+
+
 def check_not_opening_private(g, c, t, allow) -> None:
     """A plan may not let a new role see a channel @everyone can't see."""
     if "view_channel" not in allow and "read_messages" not in allow:
         return
-    everyone = c.overwrites_for(g.default_role)
-    hidden = everyone.view_channel is False
-    already = c.overwrites_for(t).view_channel is True
-    if hidden and not already:
-        raise PermissionError(f"#{c.name} is private; open it to {t.name} by hand")
+    already = t is not None and c.overwrites_for(t).view_channel is True
+    if is_private(g, c) and not already:
+        who = t.name if t is not None else "a new role"
+        raise PermissionError(f"#{c.name} is private; open it to {who} by hand")
 
 
 def role_state(r) -> dict:
@@ -499,7 +508,7 @@ def check_not_opening_via_role(g, r) -> None:
     """Giving a role that may see private channels opens those channels to the member."""
     hidden = []
     for c in getattr(g, "channels", []):
-        if c.overwrites_for(g.default_role).view_channel is False:
+        if is_private(g, c):
             if c.overwrites_for(r).view_channel is True:
                 hidden.append("#" + c.name)
     if hidden:
@@ -625,6 +634,11 @@ def show_when(dt: datetime) -> str:
     return dt.strftime("%Y-%m-%d %H:%M UTC")
 
 
+def grantable(name: str) -> bool:
+    """Whether a plan may grant this permission name (checked by bit, like check_grantable)."""
+    return name in discord.Permissions.VALID_FLAGS and not _bits(name) & ~GRANTABLE_MASK
+
+
 def is_new(v) -> bool:
     return isinstance(v, str) and v.startswith(NEW)
 
@@ -736,7 +750,13 @@ class ApproveView(discord.ui.View):
             content=_text(interaction) + "\n\nApplying...", view=None
         )
         results = await self.cog.apply(self.pending)
-        text = "\n".join(results)[:1900]
+        failed = [r for r in results if "FAILED" in r or r.startswith(("Stopped", "Not applied"))]
+        head = f"{len(results) - len(failed)} done, {len(failed)} failed or stopped."
+        text = "\n".join([head, *failed, *(r for r in results if r not in failed)])
+        parts = split_plan(text, 1900) or [text[:1900]]
+        for part in parts[:-1]:
+            await interaction.followup.send(part, allowed_mentions=discord.AllowedMentions.none())
+        text = parts[-1]
         kw: dict = {"allowed_mentions": discord.AllowedMentions.none()}
         tok = self.pending.undo_token
         if not self.pending.is_undo and tok and self.cog.undo_entry(self.pending.guild_id, tok):
@@ -779,15 +799,23 @@ class UndoView(discord.ui.View):
             return
         steps = "\n".join(f"{i}. {self.cog.describe(a)}" for i, a in enumerate(p.actions, 1))
         body = f"Undo plan ({len(p.actions)} steps):\n{steps}"
-        if len(body) > 2000:
+        parts = split_plan(body)
+        if parts is None:
             await interaction.response.send_message(
-                "The undo plan is too long to show in full; undo by hand.", ephemeral=True
+                "One undo step is too long to show in full; undo by hand.", ephemeral=True
             )
             return
-        await interaction.response.send_message(
-            body,
-            view=ApproveView(self.cog, p),
-            allowed_mentions=discord.AllowedMentions.none(),
+        none = discord.AllowedMentions.none()
+        if len(parts) == 1:
+            await interaction.response.send_message(
+                parts[0], view=ApproveView(self.cog, p), allowed_mentions=none
+            )
+            return
+        await interaction.response.send_message(parts[0], allowed_mentions=none)
+        for part in parts[1:-1]:
+            await interaction.followup.send(part, allowed_mentions=none)
+        await interaction.followup.send(
+            parts[-1], view=ApproveView(self.cog, p), allowed_mentions=none
         )
 
 
@@ -1043,6 +1071,15 @@ class ClaudeBridge(commands.Cog):
         reply = plan["reply"].strip() or "(no reply)"
         actions = list(plan["actions"])
         max_steps = PLAN_MAX_STEPS
+        notes: list[str] = []
+        if actions and plan.get("blueprint"):
+            await m.reply(
+                f"{reply[:1500]}\n\nRefused: the answer had both steps and a blueprint. "
+                "Ask again for one or the other.",
+                mention_author=False,
+                allowed_mentions=none,
+            )
+            return
         if not actions and plan.get("blueprint"):
             guild = self.resolve_guild(m, plan.get("guild"))
             if guild is None or guild.id not in self.managed:
@@ -1055,7 +1092,7 @@ class ClaudeBridge(commands.Cog):
                 return
             try:
                 compiled = bpm.compile_plan(
-                    bpm.parse(plan["blueprint"]), server_snapshot.take(guild)
+                    bpm.parse(plan["blueprint"]), server_snapshot.take(guild), grantable=grantable
                 )
             except bpm.BlueprintError as e:
                 await m.reply(
@@ -1064,8 +1101,8 @@ class ClaudeBridge(commands.Cog):
                     allowed_mentions=none,
                 )
                 return
-            notes = "; ".join(compiled.notes[:10])
-            reply = f"{reply} (Blueprint dry run.{' ' + notes if notes else ''})"
+            notes = list(compiled.notes)
+            reply = f"{reply} (Blueprint dry run: nothing changes until you approve.)"
             actions, max_steps = compiled.actions, BLUEPRINT_MAX_STEPS
             if not actions:
                 await m.reply(
@@ -1116,6 +1153,9 @@ class ClaudeBridge(commands.Cog):
         shown_reply = discord.utils.escape_markdown(" ".join(reply[:600].split()))
         gname = discord.utils.escape_markdown(clean(guild.name))
         body = f"{shown_reply}\n\nPlan for {gname} ({len(pinned)} steps):\n{steps}"
+        if notes:
+            shown_notes = "\n".join("- " + discord.utils.escape_markdown(clean(n)) for n in notes)
+            body += f"\n\nNotes:\n{shown_notes}"
         if gen != self.generation or not self.enabled:  # off while checking the steps
             await m.reply(
                 "The Claude bridge was turned off, so the plan was dropped.",
@@ -1301,6 +1341,8 @@ class ClaudeBridge(commands.Cog):
             new_t = later("role", a["target"])
             if new_t:
                 ids["target"] = new_t  # a role this plan creates: no powers, below Vixen
+                if c is not None:
+                    check_not_opening_private(g, c, None, a.get("allow") or [])
             else:
                 t = self.role(g, a["target"], allow_everyone=True)
                 if t.is_default() and a.get("allow"):
@@ -1341,6 +1383,13 @@ class ClaudeBridge(commands.Cog):
                 raise ValueError("an event needs a voice channel or a location")
             elif not a.get("end"):
                 raise ValueError("an event with a location needs an end time")
+        if op in ("create_role", "edit_role"):
+            wanted = set(a.get("permissions") or []) | set(a.get("grant") or [])
+            server_view = getattr(g.default_role.permissions, "view_channel", True)
+            if not server_view and wanted & {"view_channel", "read_messages"}:
+                raise PermissionError(
+                    "@everyone can't see channels server-wide here; grant View Channel by hand"
+                )
         if op == "create_role":
             self.name_taken(g, a["name"])
             if later("role", a["name"]):
@@ -1380,6 +1429,11 @@ class ClaudeBridge(commands.Cog):
             kw = self.role_kw(a, base=r.permissions)
             if "permissions" in kw:
                 out.append("permissions " + perm_change(r.permissions, kw["permissions"]))
+        elif (
+            op == "set_channel_permissions" and is_new(ids["target"]) and not is_new(ids["channel"])
+        ):
+            empty = discord.PermissionOverwrite()
+            out.append("overwrite " + overwrite_change(empty, self.new_overwrite(empty, a)))
         elif op == "set_channel_permissions" and (is_new(ids["channel"]) or is_new(ids["target"])):
             parts = [f"allow {', '.join(a['allow'])}"] if a.get("allow") else []
             if a.get("deny"):
@@ -1553,15 +1607,15 @@ class ClaudeBridge(commands.Cog):
 
     async def op_create_category(self, g, a):
         ow = {}
-        if a.get("private_to_roles"):
+        if a.get("private") or a.get("private_to_roles"):
             ow[g.default_role] = discord.PermissionOverwrite(view_channel=False)
-            for rid in a["_ids"]["private_to_roles"]:
+            for rid in a["_ids"].get("private_to_roles", []):
                 r = g.get_role(rid)
                 if r is None:
                     raise LookupError(f"role {rid} no longer exists")
                 check_overwrite_target(r, self._me_top(g))
                 ow[r] = discord.PermissionOverwrite(view_channel=True)
-            ow[g.me] = discord.PermissionOverwrite(view_channel=True)
+            ow[g.me] = discord.PermissionOverwrite(view_channel=True)  # Vixen keeps access
         c = await g.create_category(a["name"], overwrites=ow, reason="Approved Claude plan")
         return self._undo_delete("channel", c, a["name"]) if c is not None else None
 
@@ -1573,15 +1627,15 @@ class ClaudeBridge(commands.Cog):
     async def op_create_text_channel(self, g, a):
         cat = self.pinned_category(g, a)
         ow = self.category_overwrites(cat)
-        if a.get("private_to_roles"):
+        if a.get("private") or a.get("private_to_roles"):
             ow[g.default_role] = discord.PermissionOverwrite(view_channel=False)
-            for rid in a["_ids"]["private_to_roles"]:
+            for rid in a["_ids"].get("private_to_roles", []):
                 r = g.get_role(rid)
                 if r is None:
                     raise LookupError(f"role {rid} no longer exists")
                 check_overwrite_target(r, self._me_top(g))
                 ow[r] = discord.PermissionOverwrite(view_channel=True)
-            ow[g.me] = discord.PermissionOverwrite(view_channel=True)
+            ow[g.me] = discord.PermissionOverwrite(view_channel=True)  # Vixen keeps access
         c = await g.create_text_channel(
             a["name"],
             category=cat,
@@ -1994,11 +2048,19 @@ class ClaudeBridge(commands.Cog):
             text = bpm.export(server_snapshot.take(g))
             data = text.encode("utf-8")
 
-            await ctx.author.send(
-                f"Blueprint of {discord.utils.escape_markdown(clean(g.name))}:",
-                file=discord.File(io.BytesIO(data), filename="blueprint.yaml"),
-                allowed_mentions=none,
-            )
+            try:
+                await ctx.author.send(
+                    f"Blueprint of {discord.utils.escape_markdown(clean(g.name))}:",
+                    file=discord.File(io.BytesIO(data), filename="blueprint.yaml"),
+                    allowed_mentions=none,
+                )
+            except discord.Forbidden:
+                await ctx.reply(
+                    "Your DMs are closed, so I can't send it. The layout stays private.",
+                    mention_author=False,
+                    allowed_mentions=none,
+                )
+                return
             if ctx.guild is not None:
                 await ctx.reply("Sent to your DMs.", mention_author=False, allowed_mentions=none)
             return

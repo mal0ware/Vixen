@@ -263,7 +263,9 @@ async def test_blueprint_applies_in_order_with_real_ids(tmp_path):
 async def test_blueprint_refuses_powers_and_bad_yaml(tmp_path):
     cog = t.make_cog(tmp_path)
     m = await blueprint_plan(cog, "name: x\nroles: [{name: Boss, permissions: [administrator]}]")
-    assert "Refused" in m.replies[-1][0] and "view" not in m.replies[-1][1]
+    text = m.replies[-1][0]
+    assert "administrator left out" in text  # powers are dropped and named, never granted
+    assert "permissions=" not in text
     m = await blueprint_plan(cog, "name: [oops")
     assert "Blueprint refused" in m.replies[-1][0]
 

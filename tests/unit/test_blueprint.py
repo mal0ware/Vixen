@@ -175,7 +175,9 @@ def test_existing_roles_can_be_named_in_private_to():
         }
     )
     out = bp.compile_plan(bp.parse("name: x\ncategories: [{name: S, private_to: [mods]}]"), snap)
-    assert out.actions == [{"op": "create_category", "name": "S", "private_to_roles": ["mods"]}]
+    assert out.actions == [
+        {"op": "create_category", "name": "S", "private": True, "private_to_roles": ["mods"]}
+    ]
 
 
 def test_private_voice_is_refused_for_now():

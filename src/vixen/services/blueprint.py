@@ -20,6 +20,7 @@ Format (every key but `name` is optional):
     categories:
       - name: Info
         private_to: [Staff]          # only these roles (and Vixen) can see it
+        private: true                # hidden from @everyone (implied by private_to)
         channels:
           - {name: rules, topic: "Read me first", read_only: true}
           - {name: lounge, type: voice}
@@ -45,8 +46,8 @@ MAX_NAME = 100
 MAX_TOPIC = 1024
 
 ROLE_KEYS = {"name", "color", "hoist", "mentionable", "permissions"}
-CATEGORY_KEYS = {"name", "private_to", "channels"}
-CHANNEL_KEYS = {"name", "type", "topic", "read_only", "private_to"}
+CATEGORY_KEYS = {"name", "private", "private_to", "channels"}
+CHANNEL_KEYS = {"name", "type", "topic", "read_only", "private", "private_to"}
 TOP_KEYS = {"name", "roles", "categories", "channels"}
 
 
@@ -61,12 +62,14 @@ class Channel:
     topic: str | None = None
     read_only: bool = False
     private_to: list[str] = field(default_factory=list)
+    private: bool = False
 
 
 @dataclass
 class Category:
     name: str
     private_to: list[str] = field(default_factory=list)
+    private: bool = False
     channels: list[Channel] = field(default_factory=list)
 
 
@@ -134,7 +137,9 @@ def _channel(d: Any, where: str) -> Channel:
         topic=_str(d.get("topic"), f"{where}.topic", MAX_TOPIC, required=False),
         read_only=_bool(d.get("read_only", False), f"{where}.read_only"),
         private_to=_names(d.get("private_to"), f"{where}.private_to"),
+        private=_bool(d.get("private", False), f"{where}.private"),
     )
+    ch.private = ch.private or bool(ch.private_to)
     if kind == "voice" and (ch.topic or ch.read_only):
         raise BlueprintError(f"{where}: voice channels have no topic or read_only")
     return ch
@@ -169,6 +174,7 @@ def parse(text: str) -> Blueprint:
             Category(
                 name=_str(c.get("name"), f"{w}.name"),
                 private_to=_names(c.get("private_to"), f"{w}.private_to"),
+                private=_bool(c.get("private", False), f"{w}.private") or bool(c.get("private_to")),
                 channels=[
                     _channel(x, f"{w}.channels[{j}]") for j, x in enumerate(c.get("channels") or [])
                 ],
@@ -177,6 +183,11 @@ def parse(text: str) -> Blueprint:
     bp.channels = [_channel(x, f"channels[{j}]") for j, x in enumerate(d.get("channels") or [])]
     check_limits(bp)
     return bp
+
+
+def chan_key(name: str) -> str:
+    """How Discord names a text channel: "Rules Room" becomes "rules-room"."""
+    return "-".join(name.strip().lower().split())
 
 
 def check_limits(bp: Blueprint) -> None:
@@ -198,8 +209,8 @@ def check_limits(bp: Blueprint) -> None:
         if c.name.lower() in seen:
             raise BlueprintError(f"category {c.name!r} is listed twice")
         seen.add(c.name.lower())
-    names = [ch.name.lower() for ch in bp.channels] + [
-        ch.name.lower() for c in bp.categories for ch in c.channels
+    names = [chan_key(ch.name) for ch in bp.channels] + [
+        chan_key(ch.name) for c in bp.categories for ch in c.channels
     ]
     dup = sorted({n for n in names if names.count(n) > 1})
     if dup:
@@ -219,16 +230,27 @@ def _lower_index(items: dict, key: str = "name") -> dict[str, dict]:
     return {v[key].lower(): v for v in items.values()}
 
 
-def compile_plan(bp: Blueprint, snap: dict) -> Compiled:
+def _hidden(snap: dict, c: dict) -> bool:
+    """Whether @everyone can't see this channel (its own overwrite, or server-wide)."""
+    everyone = next((rid for rid, r in snap["roles"].items() if r["name"] == "@everyone"), None)
+    ow = c.get("overwrites", {}).get(f"role:{everyone}", {})
+    if "read_messages" in ow.get("deny", []):
+        return True
+    server_view = "read_messages" in snap["roles"].get(everyone, {}).get("perms", ["read_messages"])
+    return not server_view and "read_messages" not in ow.get("allow", [])
+
+
+def compile_plan(bp: Blueprint, snap: dict, grantable=None) -> Compiled:
     """Plan steps that create what the blueprint has and the server lacks.
 
     Existing things are left alone; differences are listed in notes so the
-    owner sees them, but a blueprint never edits or deletes.
+    owner sees them, but a blueprint never edits or deletes. `grantable(name)`
+    says which permissions a plan may grant; the rest are dropped with a note.
     """
     actions: list[dict] = []
     notes: list[str] = []
     roles = _lower_index(snap["roles"])
-    chans = {c["name"].lower(): c for c in snap["channels"].values() if c["type"] != "category"}
+    chans = {chan_key(c["name"]): c for c in snap["channels"].values() if c["type"] != "category"}
     cats = {c["name"].lower(): c for c in snap["channels"].values() if c["type"] == "category"}
     planned_roles = set(roles)
 
@@ -242,8 +264,16 @@ def compile_plan(bp: Blueprint, snap: dict) -> Compiled:
                 a["hoist"] = True
             if r.mentionable:
                 a["mentionable"] = True
-            if r.permissions:
-                a["permissions"] = list(r.permissions)
+            perms = list(r.permissions)
+            if grantable is not None:
+                dropped = [n for n in perms if not grantable(n)]
+                perms = [n for n in perms if grantable(n)]
+                if dropped:
+                    notes.append(
+                        f"@{r.name}: {', '.join(dropped)} left out; grant by hand if wanted"
+                    )
+            if perms:
+                a["permissions"] = perms
             actions.append(a)
             planned_roles.add(r.name.lower())
         else:
@@ -257,8 +287,8 @@ def compile_plan(bp: Blueprint, snap: dict) -> Compiled:
             raise BlueprintError(f"{where}: unknown role(s) {', '.join(unknown)}")
         return names
 
-    def channel_steps(ch: Channel, category: str | None) -> None:
-        have = chans.get(ch.name.lower())
+    def channel_steps(ch: Channel, category: str | None, inherit: tuple | None = None) -> None:
+        have = chans.get(chan_key(ch.name))
         if have is not None:
             notes.append(f"#{ch.name} already exists; left as it is")
             return
@@ -268,10 +298,15 @@ def compile_plan(bp: Blueprint, snap: dict) -> Compiled:
             a["category"] = category
         if ch.topic:
             a["topic"] = ch.topic
-        if ch.private_to:
+        private, roles_ = ch.private, list(ch.private_to)
+        if inherit is not None and not private:
+            private, roles_ = inherit  # the category is public; the blueprint wants it private
+        if private:
             if ch.type == "voice":
                 raise BlueprintError(f"#{ch.name}: private voice channels aren't supported yet")
-            a["private_to_roles"] = check_roles(ch.private_to, f"#{ch.name}")
+            a["private"] = True
+            if roles_:
+                a["private_to_roles"] = check_roles(roles_, f"#{ch.name}")
         actions.append(a)
         if ch.read_only:
             actions.append(
@@ -284,15 +319,26 @@ def compile_plan(bp: Blueprint, snap: dict) -> Compiled:
             )
 
     for c in bp.categories:
-        if c.name.lower() in cats:
-            notes.append(f"category {c.name} already exists; channels go into it")
+        inherit = None
+        have = cats.get(c.name.lower())
+        if have is not None:
+            if c.private and not _hidden(snap, have):
+                inherit = (True, list(c.private_to))
+                notes.append(
+                    f"category {c.name} exists and is public; its new channels are made "
+                    "private instead (the category itself isn't changed)"
+                )
+            else:
+                notes.append(f"category {c.name} already exists; channels go into it")
         else:
             a = {"op": "create_category", "name": c.name}
-            if c.private_to:
-                a["private_to_roles"] = check_roles(c.private_to, f"category {c.name}")
+            if c.private:
+                a["private"] = True
+                if c.private_to:
+                    a["private_to_roles"] = check_roles(c.private_to, f"category {c.name}")
             actions.append(a)
         for ch in c.channels:
-            channel_steps(ch, c.name)
+            channel_steps(ch, c.name, inherit)
     for ch in bp.channels:
         channel_steps(ch, None)
     return Compiled(actions, notes)
@@ -324,10 +370,7 @@ def export(snap: dict) -> str:
 
     def private_to(c: dict) -> list[str]:
         ows = c.get("overwrites", {})
-        hidden = everyone_id and "read_messages" in ows.get(f"role:{everyone_id}", {}).get(
-            "deny", []
-        )
-        if not hidden:
+        if not _hidden(snap, c):
             return []
         out = []
         for key, pair in ows.items():
@@ -347,9 +390,11 @@ def export(snap: dict) -> str:
         ev = c.get("overwrites", {}).get(f"role:{everyone_id}", {})
         if "send_messages" in ev.get("deny", []) and c["type"] != "voice":
             d["read_only"] = True
-        p = private_to(c)
-        if p:
-            d["private_to"] = p
+        if _hidden(snap, c):
+            d["private"] = True
+            p = private_to(c)
+            if p:
+                d["private_to"] = p
         return d
 
     by_pos = sorted(chans.items(), key=lambda kv: kv[1]["position"])
@@ -358,9 +403,11 @@ def export(snap: dict) -> str:
         if c["type"] != "category":
             continue
         d: dict = {"name": c["name"]}
-        p = private_to(c)
-        if p:
-            d["private_to"] = p
+        if _hidden(snap, c):
+            d["private"] = True
+            p = private_to(c)
+            if p:
+                d["private_to"] = p
         d["channels"] = [
             channel(x) for _, x in by_pos if x["category"] == cid and x["type"] in ("text", "voice")
         ]
