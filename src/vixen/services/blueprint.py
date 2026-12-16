@@ -770,6 +770,16 @@ def compile_plan(
             # category's denies: copying the category's allows (which Discord's cache may or
             # may not show yet) could make it more open than the blueprint.
             a["own_permissions"] = True
+        view_hides = [*hidden, *(r for r, perms in role_deny.items() if "read_messages" in perms)]
+        if private and roles_ and view_hides:
+            # A View allow beats every role's View deny: a member with a viewer role and a
+            # hidden role would see it. Keep the hide: nobody gets the allow.
+            notes.append(
+                f"#{ch.name} is meant for {', '.join(roles_)} but hidden from "
+                f"{', '.join(view_hides)}; an allow would beat the hide, so it is private to "
+                "nobody but Vixen and admins. Open it by hand if that's wrong"
+            )
+            roles_ = []
         if private:
             a["private"] = True
             if roles_:
@@ -838,10 +848,22 @@ def compile_plan(
                 )
         else:
             a = {"op": "create_category", "name": c.name}
+            cat_hides = [
+                *c.hidden_from,
+                *(r for r, perms in c.deny_roles.items() if "read_messages" in perms),
+            ]
+            cat_viewers = list(c.private_to)
+            if (c.private or lacks_view) and cat_viewers and cat_hides:
+                notes.append(
+                    f"category {c.name} is meant for {', '.join(cat_viewers)} but hidden from "
+                    f"{', '.join(cat_hides)}; an allow would beat the hide, so it is private to "
+                    "nobody but Vixen and admins. Open it by hand if that's wrong"
+                )
+                cat_viewers = []
             if c.private or lacks_view:
                 a["private"] = True
-                if c.private_to:
-                    kept = check_roles(c.private_to, f"category {c.name}")
+                if cat_viewers:
+                    kept = check_roles(cat_viewers, f"category {c.name}")
                     if kept:
                         a["private_to_roles"] = kept
             actions.append(a)
