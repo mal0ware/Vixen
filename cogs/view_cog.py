@@ -2,8 +2,9 @@
 
 Currently:
     /rps [wager]   rock-paper-scissors against the bot. Optional cash wager
-                   gets resolved through change_cash on win/loss (tie returns
-                   stake; no cooldown for the no-wager case).
+                   is settled through settle_wager (the player must cover it
+                   whatever the result; a tie changes nothing; no cooldown
+                   for the no-wager case).
 
 The pre-migration version had a `/menu` demo command alongside /rps. That
 got dropped — it duplicated `/modal`'s demo material without contributing
@@ -20,7 +21,12 @@ from discord.ui import Button, View
 from vixen.commands_typing import hybrid_command
 from vixen.db import get_session
 from vixen.services.cooldown import try_acquire
-from vixen.services.economy import InsufficientFundsError, change_cash
+from vixen.services.economy import (
+    MAX_CASH,
+    BalanceOverflowError,
+    InsufficientFundsError,
+    settle_wager,
+)
 
 # Internal mapping for clarity. Kept symmetric so the win-table is easy
 # to read: rock beats scissors, paper beats rock, scissors beats paper.
@@ -68,6 +74,8 @@ class _RPSView(View):
         # discord.py's "stop after one click" pattern can be racy with
         # concurrent clicks if a tie + retry shape gets added later.
         self._settled = False
+        # Set by the cog after sending, so on_timeout can update it.
+        self.message: discord.Message | None = None
 
         # One button per RPS option. Each shares the same callback path
         # via _Pick — the index determines what was thrown.
@@ -83,6 +91,13 @@ class _RPSView(View):
     async def on_timeout(self) -> None:
         for child in self.children:
             child.disabled = True  # type: ignore[attr-defined]
+        # Without this edit the buttons stayed clickable and failed with
+        # "This interaction failed" once the view stopped listening.
+        if self.message is not None:
+            try:
+                await self.message.edit(view=self)
+            except discord.HTTPException:
+                pass  # message deleted or token expired
 
 
 class _PickButton(Button):
@@ -112,25 +127,29 @@ class _PickButton(Button):
         player_label, player_emoji = _RPS_OPTIONS[self.pick_index]
         ai_label, ai_emoji = _RPS_OPTIONS[ai_pick]
 
-        # Settle the wager if one was placed. Tie is a no-op (no DB write
-        # since change_cash refuses delta=0).
+        # Settle the wager if one was placed. settle_wager needs cash >=
+        # wager whatever the result (a win used to be paid with no funds
+        # check at all), and a tie writes nothing.
         cash_line = ""
-        if view.wager > 0 and result != 0:
-            delta = view.wager if result == 1 else -view.wager
-            reason = "rps_win" if result == 1 else "rps_loss"
+        if view.wager > 0:
+            delta = view.wager * result
+            reason = {1: "rps_win", -1: "rps_loss", 0: "rps_tie"}[result]
             try:
                 async with get_session() as session:
-                    new_balance = await change_cash(session, view.owner_id, delta, reason=reason)
+                    new_balance = await settle_wager(
+                        session, view.owner_id, wager=view.wager, delta=delta, reason=reason
+                    )
             except InsufficientFundsError as e:
-                # Edge case: user spent their cash between starting the
-                # round and clicking. Reject the round result by undoing
-                # the lock — they can /rps again with a smaller stake.
                 cash_line = f"\n_(Couldn't settle wager: only {e.have:,} cash on hand.)_"
+            except BalanceOverflowError:
+                cash_line = f"\n_(Couldn't settle wager: it would pass the {MAX_CASH:,} cap.)_"
             else:
                 if result == 1:
                     cash_line = f"\nWon **{view.wager:,}** cash. Balance: **{new_balance:,}**."
-                else:
+                elif result == -1:
                     cash_line = f"\nLost **{view.wager:,}** cash. Balance: **{new_balance:,}**."
+                else:
+                    cash_line = f"\nWager returned. Balance: **{new_balance:,}**."
 
         # Outcome message + colour.
         if result == 1:
@@ -204,7 +223,7 @@ class ViewsCog(commands.Cog):
             if wager > 0
             else "Rock, paper, or scissors? (No wager.)"
         )
-        await ctx.reply(prompt, view=view)
+        view.message = await ctx.reply(prompt, view=view)
 
 
 async def setup(bot: commands.Bot) -> None:

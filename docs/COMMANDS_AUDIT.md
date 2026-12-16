@@ -2,8 +2,9 @@
 
 Branch `v7-economy-polish`, 2026-12-16. Scope: the economy, shop, use,
 robbery, fishing, lottery, leaderboard, games, reminders, attendance and
-snipe cogs and their services. 22 commands; the 14 hybrid ones exist both
-as a slash command and a prefix command, so 36 entry points in all.
+snipe cogs and their services, plus `/rps` in the view cog. 23 commands;
+the 15 hybrid ones exist both as a slash command and a prefix command, so
+38 entry points in all.
 
 Regression tests: `tests/unit/test_economy_audit.py` (no Postgres or
 Redis needed). `tests/services/test_concurrency.py` checks the row locks
@@ -15,7 +16,8 @@ against real Postgres and has not been run yet (needs Postgres on 5433).
 |---|---|---|---|
 | S1 | Critical | Balances were read and written without a row lock. Two commands at once (two `/buy`, a `/rob` and a `/coinflip`, two robbers on one target) read the same balance and both spent it, or overwrote each other's credit. | `economy.lock_user` reads the user row with `SELECT ... FOR UPDATE` and `populate_existing`; `change_cash` uses it. Inventory removals lock the item row. |
 | S2 | High | The cooldown read the lock's TTL, then set it: two commands sent together both saw no lock and both passed. | `cooldown.try_acquire` claims the lock with `SET NX`, then stretches its TTL along the same 1/3/5 s curve. |
-| S3 | Medium | `users.cash` is a 32-bit INTEGER. A credit past 2,147,483,647 failed in Postgres with a raw error and no reply. | `change_cash` raises `BalanceOverflowError`; `/work`, `/coinflip`, `/dice`, `/slots` answer with a message. |
+| S3 | Medium | `users.cash` is a 32-bit INTEGER. A credit past 2,147,483,647 failed in Postgres with a raw error and no reply. | `change_cash` raises `BalanceOverflowError`; `/work`, `/coinflip`, `/dice`, `/slots`, `/rps`, `/rob`, `/fish`, `/sell` and `/lottery draw` answer with a message. |
+| S5 | High | Lock order was inconsistent: buy and rob locked the user row then the item row, while sell, `/use` and `/lottery enter` locked the item row then the user row, so two of them could deadlock. | One rule: user row before item rows. `add_item` and `remove_item` take the user lock first. Holding it also serializes two first-time buys of the same item, which could otherwise both INSERT and hit the unique constraint. |
 | S4 | Medium | The bot allowed every mention type. Prefix replies echo user text (an item key containing a backtick closes the code span around it), so a reply could ping @everyone or a role if the bot has that permission. | `VixenBot` sets `AllowedMentions(everyone=False, roles=False, users=True)`. User pings (rob target, lottery winner) still work. |
 
 ## Per command
@@ -30,9 +32,9 @@ against real Postgres and has not been run yet (needs Postgres on 5433).
 | `/sell` `!sell` | shop | Sell items back | ok after S1: two sells of the last item both paid out |
 | `/inventory` `!inv` | shop | List items | ok |
 | `/use` `!use` | use | Consume bread/coffee | ok after S1 |
-| `/rob` `!rob` | robbery | Steal 10-25% or pay a 10% penalty; padlock blocks | **High, fixed.** Balances read before locking (S1); both rows are now locked lowest id first, which also stops A-robs-B / B-robs-A deadlocks. Service also refuses self-rob. Self and bot targets were already refused in the cog. |
+| `/rob` `!rob` | robbery | Steal 10-25% or pay a 10% penalty; padlock blocks | **High, fixed.** Balances read before locking (S1); both rows are now locked lowest id first, which also stops A-robs-B / B-robs-A deadlocks. Service also refuses self-rob. Self and bot targets were already refused in the cog. If the padlock disappears between the unlocked `has_item` check and the locked removal, the rob carries on instead of raising. |
 | `/fish` `!fish` | fishing | Payout from a weighted table, needs a rod | ok |
-| `/lottery enter` | lottery | Stake tickets | ok after S1 |
+| `/lottery enter` | lottery | Stake tickets | **Medium, fixed.** Racing a draw raised `StaleDataError` (updating a row the draw had deleted). The entry is now read `FOR UPDATE` with `populate_existing`; lock order per S5. |
 | `/lottery pool` | lottery | Show pot | ok (empty pot handled) |
 | `/lottery draw` | lottery | Admin: weighted winner takes the pot | **High, fixed.** Two draws at once both paid the pot; an entry made mid-draw was deleted without being counted. Entries are now read `FOR UPDATE` and only the drawn ones are deleted. Draw is weighted by tickets (fair); empty pot refused. |
 | `/leaderboard top` | leaderboard | Top 10 by wealth | **Low, fixed.** Display names went into the embed unescaped; now `escape_markdown`. |
@@ -42,7 +44,8 @@ against real Postgres and has not been run yet (needs Postgres on 5433).
 | `/remind set` | reminders | DM reminder later | **Medium, fixed.** `99999999999d` overflowed `timedelta` and the command died unanswered; now capped at 365 days. `1h30` silently became `1h`; input must now be only tokens. Text over 500 characters failed in Postgres; now refused with a message. |
 | `/remind list` | reminders | List pending | **Medium, fixed.** Five 500-character reminders made the reply exceed Discord's 2000-character limit and fail; lines are now shortened and the list capped. |
 | `/remind cancel` | reminders | Delete one by id | **Low, fixed.** An id above INTEGER range failed in Postgres; option is now `Range[1, 2^31-1]`. |
-| (reminder poller) | reminders | Sends due DMs every 30 s | **Medium, fixed.** Only `Forbidden` was caught: any other Discord error aborted the tick and rolled back every `mark_fired`, so reminders already sent were sent again every 30 s. Uncached users were marked fired without a DM. Now catches `HTTPException` per reminder and falls back to `fetch_user`. |
+| (reminder poller) | reminders | Sends due DMs every 30 s | **Medium, fixed.** Only `Forbidden` was caught: any other Discord error aborted the tick and rolled back every `mark_fired`, so reminders already sent were sent again every 30 s. Uncached users were marked fired without a DM. Errors are now caught per reminder: `Forbidden` and `NotFound` mark it fired, other errors (5xx, 429) leave it for the next tick. Uncached users are fetched. |
+| `/rps` `!rps` | view_cog | Rock-paper-scissors, optional wager | **Critical, fixed.** A win was paid with `change_cash(+wager)` and no funds check. Win, loss and tie now settle through `settle_wager`. The buttons now grey out on timeout (same fix as snipe). |
 | `/attendance` `!attendance` | attendance | Post a check-in button for a role | **Low, fixed.** Button label "Check into <role>" could pass Discord's 80-character limit (role names go to 100) and the post failed; label is now shortened. |
 | `/snipe_leaderboard` | snipe_cog | Paginated points board | **Low, fixed.** The page modal used `isdigit`, so "²" passed and `int()` crashed it; now `isdecimal`. On timeout the buttons were disabled in memory only and stayed clickable; the message is now edited. |
 
@@ -56,6 +59,8 @@ against real Postgres and has not been run yet (needs Postgres on 5433).
   user at the same instant can both INSERT the user row; one fails with an
   IntegrityError. Rare and the user can retry; the fix is a Postgres
   `ON CONFLICT DO NOTHING` insert, which changes every service's first call.
+  (The same race on inventory rows is closed by S5: the user lock comes
+  first, so a second first-time buy sees the first one's row.)
 - **Robbery has no real cooldown or risk for a broke thief.** `/rob` uses the
   same 1-5 s anti-spam curve as `/work`, and a thief with 0 cash loses
   nothing on failure. Game design, not a code bug.

@@ -29,7 +29,7 @@ from sqlalchemy.pool import StaticPool
 
 from vixen import cache as cache_module
 from vixen.models import InventoryItem, LotteryEntry, Reminder, Transaction, User
-from vixen.services import cooldown, lottery, reminders, robbery, shop
+from vixen.services import cooldown, lottery, reminders, robbery, shop, use
 from vixen.services.economy import (
     MAX_CASH,
     BalanceOverflowError,
@@ -66,6 +66,23 @@ def capture_sql(session: AsyncSession) -> list[str]:
     @event.listens_for(session.sync_session, "do_orm_execute")
     def _grab(state):  # type: ignore[no-untyped-def]
         seen.append(str(state.statement.compile(dialect=postgresql.dialect())))
+
+    return seen
+
+
+def capture_locks(session: AsyncSession) -> list[tuple[str, list[object]]]:
+    """(table, bound values) for every SELECT ... FOR UPDATE, in order."""
+    seen: list[tuple[str, list[object]]] = []
+
+    @event.listens_for(session.sync_session, "do_orm_execute")
+    def _grab(state):  # type: ignore[no-untyped-def]
+        compiled = state.statement.compile(dialect=postgresql.dialect())
+        sql = str(compiled)
+        if "FOR UPDATE" not in sql:
+            return
+        table = sql.split("FROM ", 1)[1].split()[0]
+        params = {**compiled.params, **(state.parameters or {})}
+        seen.append((table, [v for v in params.values() if v is not None]))
 
     return seen
 
@@ -170,10 +187,47 @@ async def test_item_removal_locks_the_inventory_row(session):
 
 async def test_rob_locks_both_users_lower_id_first(session):
     await change_cash(session, 5, 1000, reason="seed")
-    sql = capture_sql(session)
+    locks = capture_locks(session)
     await robbery.do_rob(session, thief_id=9, target_id=5)
-    locks = [s for s in sql if "FROM users" in s and "FOR UPDATE" in s]
-    assert len(locks) >= 2
+    user_ids = [vals[0] for table, vals in locks if table == "users"]
+    assert user_ids[:2] == [5, 9]  # target 5 before thief 9: ascending ids
+
+
+async def test_rob_survives_padlock_vanishing_after_the_check(session, monkeypatch):
+    """has_item said yes, but the locked removal finds none: rob goes on."""
+    await change_cash(session, 5, 1000, reason="seed")
+    monkeypatch.setattr(robbery, "has_item", AsyncMock(return_value=True))
+    result = await robbery.do_rob(session, thief_id=9, target_id=5)
+    assert result.outcome in ("succeeded", "failed")
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        lambda s: shop.sell_item(s, 1, "bread", 1),
+        lambda s: shop.buy_item(s, 1, "bread", 1),
+        lambda s: use.consume_item(s, 1, "bread"),
+        lambda s: lottery.enter(s, 1, 1),
+    ],
+    ids=["sell", "buy", "use", "lottery_enter"],
+)
+async def test_user_row_is_locked_before_item_rows(session, action):
+    await change_cash(session, 1, 500, reason="seed")
+    await shop.add_item(session, 1, "bread", 2)
+    await shop.add_item(session, 1, "lottery_ticket", 2)
+    locks = capture_locks(session)
+    await action(session)
+    tables = [table for table, _ in locks]
+    assert "users" in tables and "inventory_items" in tables
+    assert tables.index("users") < tables.index("inventory_items")
+
+
+async def test_lottery_enter_locks_and_rereads_its_entry(session):
+    await shop.add_item(session, 1, "lottery_ticket", 2)
+    await lottery.enter(session, 1, 1)
+    locks = capture_locks(session)
+    assert await lottery.enter(session, 1, 1) == 2
+    assert "lottery_entries" in [table for table, _ in locks]
 
 
 async def test_rob_refuses_self(session):
@@ -302,12 +356,20 @@ async def test_reminder_poll_survives_a_failed_dm(session, monkeypatch):
     monkeypatch.setattr(rc, "get_session", fake_session)
     monkeypatch.setattr(rc.reminders, "due", AsyncMock(return_value=[first, second]))
 
-    broken = SimpleNamespace(
-        send=AsyncMock(side_effect=discord.HTTPException(MagicMock(status=500), "boom"))
+    third = await reminders.create(session, 3, "third", 1, now=now - timedelta(minutes=5))
+    await session.commit()
+    monkeypatch.setattr(rc.reminders, "due", AsyncMock(return_value=[first, second, third]))
+
+    def http_error(cls, status):  # type: ignore[no-untyped-def]
+        return cls(MagicMock(status=status), "boom")
+
+    server_error = SimpleNamespace(
+        send=AsyncMock(side_effect=http_error(discord.HTTPException, 500))
     )
+    dms_closed = SimpleNamespace(send=AsyncMock(side_effect=http_error(discord.Forbidden, 403)))
     ok = SimpleNamespace(send=AsyncMock())
     bot = MagicMock()
-    bot.get_user = lambda uid: broken if uid == 1 else None
+    bot.get_user = {1: server_error, 3: dms_closed}.get
     bot.fetch_user = AsyncMock(return_value=ok)  # user 2 isn't cached
 
     cog = object.__new__(rc.RemindersCog)
@@ -315,9 +377,123 @@ async def test_reminder_poll_survives_a_failed_dm(session, monkeypatch):
     await rc.RemindersCog._poll.coro(cog)
 
     ok.send.assert_awaited_once()
-    for r in (first, second):
+
+    async def fired(r: Reminder) -> bool:
         row = await session.get(Reminder, r.id, populate_existing=True)
-        assert row is not None and row.fired
+        assert row is not None
+        return row.fired
+
+    assert not await fired(first)  # 5xx: kept for the next tick
+    assert await fired(second)  # delivered
+    assert await fired(third)  # DMs closed: retrying can't help
+
+
+# --------------------------------------------------------------------------- #
+# /rps
+# --------------------------------------------------------------------------- #
+
+
+async def _play_rps(session, monkeypatch, *, wager, ai_pick, pick=0):  # type: ignore[no-untyped-def]
+    import cogs.view_cog as vc
+
+    @asynccontextmanager
+    async def fake_session():
+        yield session
+
+    monkeypatch.setattr(vc, "get_session", fake_session)
+    monkeypatch.setattr(vc.random, "randint", lambda a, b: ai_pick)
+    view = vc._RPSView(owner_id=7, wager=wager)
+    button = view.children[pick]
+    interaction = SimpleNamespace(response=SimpleNamespace(edit_message=AsyncMock()))
+    await button.callback(interaction)  # type: ignore[arg-type]
+    return interaction.response.edit_message.await_args.kwargs["embed"].description or ""
+
+
+async def test_rps_win_needs_the_cash_up_front(session, monkeypatch):
+    # Player rock (0) vs scissors (2): a win.
+    text = await _play_rps(session, monkeypatch, wager=5000, ai_pick=2)
+    assert "only 0 cash" in text
+    assert await cash_of(session, 7) == 0
+
+
+async def test_rps_tie_needs_the_cash_and_win_pays(session, monkeypatch):
+    assert "only 0 cash" in await _play_rps(session, monkeypatch, wager=10, ai_pick=0)
+    await change_cash(session, 7, 10, reason="seed")
+    assert "Wager returned" in await _play_rps(session, monkeypatch, wager=10, ai_pick=0)
+    assert "Won **10**" in await _play_rps(session, monkeypatch, wager=10, ai_pick=2)
+    assert await cash_of(session, 7) == 20
+
+
+async def test_rps_win_past_the_cap_is_refused(session, monkeypatch):
+    await change_cash(session, 7, MAX_CASH - 5, reason="seed")
+    text = await _play_rps(session, monkeypatch, wager=100, ai_pick=2)
+    assert "cap" in text
+    assert await cash_of(session, 7) == MAX_CASH - 5
+
+
+async def test_rps_timeout_updates_the_message():
+    import cogs.view_cog as vc
+
+    view = vc._RPSView(owner_id=7, wager=0)
+    view.message = SimpleNamespace(edit=AsyncMock())  # type: ignore[assignment]
+    await view.on_timeout()
+    view.message.edit.assert_awaited_once_with(view=view)  # type: ignore[union-attr]
+
+
+# --------------------------------------------------------------------------- #
+# Overflow is answered, not crashed, in /rob, /fish, /sell, /lottery draw
+# --------------------------------------------------------------------------- #
+
+
+def _overflow() -> BalanceOverflowError:
+    return BalanceOverflowError(have=MAX_CASH, delta=1)
+
+
+@asynccontextmanager
+async def _null_session():
+    yield None
+
+
+async def test_rob_fish_sell_answer_an_overflow(monkeypatch):
+    import cogs.fishing as fishing_cog
+    import cogs.robbery as robbery_cog
+    import cogs.shop as shop_cog
+
+    for mod in (robbery_cog, fishing_cog, shop_cog):
+        monkeypatch.setattr(mod, "get_session", _null_session)
+        monkeypatch.setattr(mod, "try_acquire", AsyncMock(return_value=0.0))
+    monkeypatch.setattr(robbery_cog, "do_rob", AsyncMock(side_effect=_overflow()))
+    monkeypatch.setattr(fishing_cog, "do_fish", AsyncMock(side_effect=_overflow()))
+    monkeypatch.setattr(shop_cog, "sell_item", AsyncMock(side_effect=_overflow()))
+
+    def ctx():  # type: ignore[no-untyped-def]
+        return SimpleNamespace(author=SimpleNamespace(id=1), reply=AsyncMock())
+
+    target = SimpleNamespace(id=2, bot=False, display_name="t", mention="<@2>")
+    calls = [
+        (robbery_cog.RobberyCog.rob, robbery_cog.RobberyCog, (target,)),
+        (fishing_cog.FishingCog.fish, fishing_cog.FishingCog, ()),
+        (shop_cog.ShopCog.sell, shop_cog.ShopCog, ("bread", 1)),
+    ]
+    for cmd, cls, args in calls:
+        c = ctx()
+        await cmd.callback(cls(MagicMock()), c, *args)
+        assert "cap" in c.reply.await_args.args[0], cmd.name
+
+
+async def test_lottery_draw_answers_an_overflow(monkeypatch):
+    import cogs.lottery as lottery_cog
+
+    monkeypatch.setattr(lottery_cog, "get_session", _null_session)
+    monkeypatch.setattr(lottery_cog, "draw", AsyncMock(side_effect=_overflow()))
+    interaction = SimpleNamespace(
+        guild=object(),
+        user=SimpleNamespace(guild_permissions=SimpleNamespace(administrator=True)),
+        response=SimpleNamespace(send_message=AsyncMock()),
+    )
+    cog = lottery_cog.LotteryCog(MagicMock())
+    await lottery_cog.LotteryCog.draw_cmd.callback(cog, interaction)
+    assert "cap" in interaction.response.send_message.await_args.args[0]
 
 
 # --------------------------------------------------------------------------- #
@@ -390,6 +566,7 @@ async def test_economy_cogs_register_valid_commands():
         "cogs.reminders",
         "cogs.attendance",
         "cogs.snipe_cog",
+        "cogs.view_cog",
     ]
     bot = commands.Bot(command_prefix="!", intents=discord.Intents.none(), help_command=None)
     for ext in exts:

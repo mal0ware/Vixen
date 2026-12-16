@@ -35,7 +35,7 @@ from typing import Literal, cast
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .economy import EconomyError, change_cash, lock_user
-from .shop import has_item, remove_item
+from .shop import InsufficientItemsError, has_item, remove_item
 
 # --------------------------------------------------------------------------- #
 # Tunables
@@ -127,13 +127,19 @@ async def do_rob(
     # runs BEFORE the success roll, so the rng position is still
     # available for tests (tests can seed and predict success/failure).
     if await has_item(session, target_id, "padlock"):
-        await remove_item(session, target_id, "padlock", qty=1)
-        return RobResult(
-            outcome="blocked",
-            cash_moved=0,
-            thief_balance=thief.cash,
-            target_balance=target.cash,
-        )
+        try:
+            await remove_item(session, target_id, "padlock", qty=1)
+        except InsufficientItemsError:
+            # has_item reads without a lock; if the padlock went between
+            # that read and the locked removal, the target is unprotected.
+            pass
+        else:
+            return RobResult(
+                outcome="blocked",
+                cash_moved=0,
+                thief_balance=thief.cash,
+                target_balance=target.cash,
+            )
 
     if rng.random() < SUCCESS_RATE:
         # Success: steal a random fraction of target's cash.

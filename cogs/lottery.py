@@ -18,7 +18,7 @@ from discord.ext import commands
 
 from vixen.db import get_session
 from vixen.services.cooldown import try_acquire
-from vixen.services.economy import InvalidAmountError
+from vixen.services.economy import MAX_CASH, BalanceOverflowError, InvalidAmountError
 from vixen.services.lottery import NoEntriesError, draw, enter, pool
 from vixen.services.shop import InsufficientItemsError
 
@@ -131,6 +131,14 @@ class LotteryCog(commands.Cog):
         except NoEntriesError:
             await interaction.response.send_message(
                 "Nobody's entered the lottery yet — nothing to draw."
+            )
+            return
+        except BalanceOverflowError:
+            # The draw rolled back: entries stay in for the next attempt.
+            await interaction.response.send_message(
+                f"The winner's balance would pass the **{MAX_CASH:,}** cash cap. "
+                "Nothing was paid and the entries are kept.",
+                ephemeral=True,
             )
             return
 

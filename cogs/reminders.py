@@ -93,17 +93,26 @@ class RemindersCog(commands.Cog):
                             reminder.user_discord_id
                         ) or await self.bot.fetch_user(reminder.user_discord_id)
                         await user.send(f"⏰ Reminder: {reminder.message}")
-                    except discord.HTTPException:
-                        # DMs closed (Forbidden), unknown user, or any other
-                        # Discord error. Catching only Forbidden let other
-                        # errors abort the tick and roll back every
-                        # mark_fired in it, so reminders already sent this
-                        # tick were sent again every 30 s. Mark fired anyway.
+                    except (discord.Forbidden, discord.NotFound):
+                        # DMs closed or the user is gone: retrying can't
+                        # help, so fall through and mark it fired.
                         log.info(
-                            "reminder_dm_failed",
+                            "reminder_dm_undeliverable",
                             user_id=reminder.user_discord_id,
                             reminder_id=reminder.id,
                         )
+                    except discord.HTTPException:
+                        # 5xx, 429 and the like are temporary. Leave the
+                        # reminder unfired for the next tick. Catching it
+                        # here (not letting it escape) keeps the rest of
+                        # the tick, and the mark_fired calls already made
+                        # in it, from being rolled back.
+                        log.warning(
+                            "reminder_dm_retry",
+                            user_id=reminder.user_discord_id,
+                            reminder_id=reminder.id,
+                        )
+                        continue
                     await reminders.mark_fired(session, reminder.id)
         except Exception:
             # Never let the polling loop die. Swallow + log — the next

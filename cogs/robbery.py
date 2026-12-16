@@ -19,6 +19,7 @@ from discord.ext import commands
 from vixen.commands_typing import hybrid_command
 from vixen.db import get_session
 from vixen.services.cooldown import try_acquire
+from vixen.services.economy import MAX_CASH, BalanceOverflowError
 from vixen.services.robbery import TargetBrokeError, do_rob
 
 
@@ -54,6 +55,12 @@ class RobberyCog(commands.Cog):
         except TargetBrokeError:
             await ctx.reply(
                 f"{target.display_name} has nothing worth stealing.",
+                ephemeral=True,
+            )
+            return
+        except BalanceOverflowError:
+            await ctx.reply(
+                f"That would push a balance past the **{MAX_CASH:,}** cash cap. Nothing changed.",
                 ephemeral=True,
             )
             return

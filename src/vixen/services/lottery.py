@@ -73,7 +73,13 @@ async def enter(
 
     # UPSERT the LotteryEntry row — the model's PK is user_discord_id, so
     # at most one row exists per user per draw.
-    existing = await session.get(LotteryEntry, user_id)
+    # Locked and re-read: a /lottery draw running now holds this row, and
+    # without the lock the update hit a row the draw had just deleted
+    # (StaleDataError). After the draw commits, get() finds nothing and we
+    # start a fresh entry for the next draw.
+    existing = await session.get(
+        LotteryEntry, user_id, with_for_update=True, populate_existing=True
+    )
     if existing is None:
         existing = LotteryEntry(user_discord_id=user_id, tickets=count)
         session.add(existing)

@@ -10,6 +10,7 @@ from discord.ext import commands
 from vixen.commands_typing import hybrid_command
 from vixen.db import get_session
 from vixen.services.cooldown import try_acquire
+from vixen.services.economy import MAX_CASH, BalanceOverflowError
 from vixen.services.fishing import NoRodError, do_fish
 
 
@@ -32,6 +33,12 @@ class FishingCog(commands.Cog):
         except NoRodError:
             await ctx.reply(
                 "You don't have a `fishing_rod`. Buy one with `/buy fishing_rod`.",
+                ephemeral=True,
+            )
+            return
+        except BalanceOverflowError:
+            await ctx.reply(
+                f"That would push a balance past the **{MAX_CASH:,}** cash cap. Nothing changed.",
                 ephemeral=True,
             )
             return

@@ -16,7 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import InventoryItem
-from .economy import EconomyError, InvalidAmountError, change_cash, get_or_create_user
+from .economy import EconomyError, InvalidAmountError, change_cash, lock_user
 from .items import ITEMS
 
 # --------------------------------------------------------------------------- #
@@ -75,13 +75,18 @@ async def add_item(
 
     Auto-registers the user (FK target) so the first item a brand-new
     player ever receives doesn't 500 on a missing users row.
+
+    Lock order: the user row first, then the item row, the same as every
+    other balance or inventory change, so two of them can't deadlock.
+    Holding the user lock also serializes two first-time buys of the same
+    item, which would otherwise both INSERT and hit uq_user_item.
     """
     if item_key not in ITEMS:
         raise UnknownItemError(item_key)
     if qty <= 0:
         raise InvalidAmountError(f"qty must be positive, got {qty}")
 
-    await get_or_create_user(session, discord_id)
+    await lock_user(session, discord_id)
 
     row = await _get_row(session, discord_id, item_key, for_update=True)
     if row is None:
@@ -108,6 +113,10 @@ async def remove_item(
     if qty <= 0:
         raise InvalidAmountError(f"qty must be positive, got {qty}")
 
+    # User row before item row (see add_item). sell_item, /use, /lottery
+    # enter and the rob padlock all come through here, and each of them
+    # then touches the user's cash or another row, so the order matters.
+    await lock_user(session, discord_id)
     row = await _get_row(session, discord_id, item_key, for_update=True)
     have = row.quantity if row is not None else 0
     if have < qty:
