@@ -25,7 +25,12 @@ FULL = {"read_messages", "mention_everyone", "create_instant_invite", "change_ni
 }
 assert "administrator" not in FULL
 ALIAS = {"view_channel": "read_messages", "use_external_emojis": "external_emojis"}
-ROLES = {"Member": {"send_messages", "connect"}, "Staff": {"send_messages"}, "Muted": set()}
+ROLES = {
+    "Member": {"send_messages", "connect"},
+    "Staff": {"send_messages"},
+    "Muted": set(),
+    "Reader": {"read_messages", "send_messages"},  # sees channels on a gated server
+}
 
 
 def norm(names):
@@ -121,7 +126,11 @@ CHANNELS = {
         "Staff": ({"send_messages"}, set()),
     },
 }
-EVERYONE = {"default": FULL, "verify_to_chat": FULL - {"send_messages", "connect"}}
+EVERYONE = {
+    "default": FULL,
+    "verify_to_chat": FULL - {"send_messages", "connect"},
+    "gated": FULL - {"read_messages"},  # channels hidden from @everyone server-wide
+}
 
 
 @pytest.mark.parametrize("everyone_kind", sorted(EVERYONE))

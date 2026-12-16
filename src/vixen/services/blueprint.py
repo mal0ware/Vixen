@@ -305,8 +305,11 @@ def odd_name(name: str) -> bool:
     return any(unicodedata.category(ch) in ("So", "Cf", "Co", "Cs", "Cc") for ch in name)
 
 
-def chan_key(name: str) -> str:
-    """How Discord names a text channel: "Rules Room" becomes "rules-room"."""
+def chan_key(name: str, kind: str = "text") -> str:
+    """How Discord names a channel: a text channel "Rules Room" becomes "rules-room"; a
+    voice channel keeps its name as typed (compared without case)."""
+    if kind == "voice":
+        return name.strip().lower()
     return "-".join(name.strip().lower().split())
 
 
@@ -329,8 +332,10 @@ def check_limits(bp: Blueprint) -> None:
         if c.name.lower() in seen:
             raise BlueprintError(f"category {c.name!r} is listed twice")
         seen.add(c.name.lower())
-    names = [(None, ch.type, chan_key(ch.name)) for ch in bp.channels] + [
-        (c.name.lower(), ch.type, chan_key(ch.name)) for c in bp.categories for ch in c.channels
+    names = [(None, ch.type, chan_key(ch.name, ch.type)) for ch in bp.channels] + [
+        (c.name.lower(), ch.type, chan_key(ch.name, ch.type))
+        for c in bp.categories
+        for ch in c.channels
     ]
     dup = sorted({n[2] for n in names if names.count(n) > 1})
     if dup:
@@ -422,7 +427,7 @@ def compile_plan(
         (
             cat_names.get(c["category"]) if c.get("category") else None,
             "voice" if c["type"] in ("voice", "stage_voice") else "text",
-            chan_key(c["name"]),
+            chan_key(c["name"], "voice" if c["type"] in ("voice", "stage_voice") else "text"),
         ): c
         for c in snap["channels"].values()
         if c["type"] != "category"
@@ -735,7 +740,9 @@ def compile_plan(
                 "name has emoji or symbols; create it by hand"
             )
             return
-        have = chans.get((category.lower() if category else None, ch.type, chan_key(ch.name)))
+        have = chans.get(
+            (category.lower() if category else None, ch.type, chan_key(ch.name, ch.type))
+        )
         if have is not None:
             before = len(notes)
             visibility_notes(f"#{ch.name}", have, private, roles_, hidden)
@@ -771,6 +778,13 @@ def compile_plan(
             # category's denies: copying the category's allows (which Discord's cache may or
             # may not show yet) could make it more open than the blueprint.
             a["own_permissions"] = True
+        too_high = [r for r in roles_ if r.lower() in unreachable]
+        if too_high:
+            roles_ = [r for r in roles_ if r.lower() not in unreachable]
+            notes.append(
+                f"#{ch.name}: {', '.join(too_high)} is above Vixen or run by a bot here, so it "
+                "isn't given View; add it by hand (Administrator roles see it anyway)"
+            )
         view_hides = [*hidden, *(r for r, perms in role_deny.items() if "read_messages" in perms)]
         if private and roles_ and view_hides:
             # A View allow beats every role's View deny: a member with a viewer role and a
@@ -816,6 +830,14 @@ def compile_plan(
         if odd_name(c.name):
             notes.append(f"category {c.name!r} and its channels skipped: emoji or symbols")
             continue
+        blocked = [n for n in [*c.hidden_from, *c.deny_roles] if n.lower() in unreachable]
+        if blocked and c.name.lower() not in cats:
+            notes.append(
+                f"category {c.name} and its channels skipped: it should hide from or deny "
+                f"{', '.join(blocked)}, which is above Vixen or run by a bot here; "
+                "create it by hand"
+            )
+            continue
         odd_hidden = [n for n in c.hidden_from if odd_name(n)]
         if odd_hidden:
             notes.append(
@@ -853,7 +875,14 @@ def compile_plan(
                 *c.hidden_from,
                 *(r for r, perms in c.deny_roles.items() if "read_messages" in perms),
             ]
-            cat_viewers = list(c.private_to)
+            cat_viewers = [r for r in c.private_to if r.lower() not in unreachable]
+            if len(cat_viewers) < len(c.private_to):
+                notes.append(
+                    f"category {c.name}: "
+                    f"{', '.join(r for r in c.private_to if r.lower() in unreachable)} "
+                    "is above Vixen or run by a bot here, so it isn't given View; add it by "
+                    "hand (Administrator roles see it anyway)"
+                )
             if (c.private or lacks_view) and cat_viewers and cat_hides:
                 notes.append(
                     f"category {c.name} is meant for {', '.join(cat_viewers)} but hidden from "
@@ -942,6 +971,31 @@ def export(snap: dict) -> str:
         if not _hidden(snap, c):
             return []
         out = []
+        if everyone_id and "read_messages" not in snap["roles"][everyone_id]["perms"]:
+            # A server that hides channels from @everyone: roles see channels through their
+            # own server-wide View, unless the channel denies it to them. Copy that exactly.
+            ev_ow = ows.get(f"role:{everyone_id}", {})
+            # A channel that denies View to @everyone itself also takes away the View roles
+            # have server-wide (the @everyone overwrite comes after server permissions).
+            if "read_messages" not in ev_ow.get("allow", []) and "read_messages" not in ev_ow.get(
+                "deny", []
+            ):
+                for rid, r in snap["roles"].items():
+                    if rid == everyone_id or r["managed"] or "read_messages" not in r["perms"]:
+                        continue
+                    if "read_messages" in ows.get(f"role:{rid}", {}).get("deny", []):
+                        continue
+                    same = [
+                        x
+                        for x, o in snap["roles"].items()
+                        if o["name"].lower() == r["name"].lower() and not o["managed"]
+                    ]
+                    if all(
+                        "read_messages" in snap["roles"][x]["perms"]
+                        and "read_messages" not in ows.get(f"role:{x}", {}).get("deny", [])
+                        for x in same
+                    ):
+                        out.append(r["name"])
         for key, pair in ows.items():
             kind, _, rid = key.partition(":")
             if kind == "role" and rid != everyone_id and "read_messages" in pair["allow"]:
@@ -1111,7 +1165,11 @@ def export(snap: dict) -> str:
     budget = [MAX_CHANNELS]
 
     def chan_trim(items: list[dict]) -> list[dict]:
-        kept = trim(items, lambda d: (d.get("type", "text"), chan_key(d["name"])), "channel")
+        kept = trim(
+            items,
+            lambda d: (d.get("type", "text"), chan_key(d["name"], d.get("type", "text"))),
+            "channel",
+        )
         room = max(0, budget[0])
         for d in kept[room:]:
             left_out.append(f"channel {d['name']!r}: past the limit of {MAX_CHANNELS}")
