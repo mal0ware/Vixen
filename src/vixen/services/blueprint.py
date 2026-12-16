@@ -224,10 +224,10 @@ def check_limits(bp: Blueprint) -> None:
         if c.name.lower() in seen:
             raise BlueprintError(f"category {c.name!r} is listed twice")
         seen.add(c.name.lower())
-    names = [chan_key(ch.name) for ch in bp.channels] + [
-        chan_key(ch.name) for c in bp.categories for ch in c.channels
+    names = [(None, ch.type, chan_key(ch.name)) for ch in bp.channels] + [
+        (c.name.lower(), ch.type, chan_key(ch.name)) for c in bp.categories for ch in c.channels
     ]
-    dup = sorted({n for n in names if names.count(n) > 1})
+    dup = sorted({n[2] for n in names if names.count(n) > 1})
     if dup:
         raise BlueprintError(f"channel name(s) listed twice: {', '.join(dup)}")
 
@@ -267,16 +267,24 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
     actions: list[dict] = []
     notes: list[str] = []
     roles = _lower_index(snap["roles"])
-    chans = {chan_key(c["name"]): c for c in snap["channels"].values() if c["type"] != "category"}
+    chans = {
+        # voice and stage are "voice"; text, announcement and the rest are "text"
+        ("voice" if c["type"] in ("voice", "stage_voice") else "text", chan_key(c["name"])): c
+        for c in snap["channels"].values()
+        if c["type"] != "category"
+    }
     cats = {c["name"].lower(): c for c in snap["channels"].values() if c["type"] == "category"}
     planned_roles = set(roles)
 
-    def hide_steps(name: str, hidden: list[str]) -> None:
+    def hide_steps(name: str, hidden: list[str], ref: int) -> None:
+        """Deny View to each role on the thing created by step `ref` (by number, so a
+        category and a channel with the same name can't be mixed up)."""
         for role in check_roles(hidden, f"{name} hidden_from"):
             actions.append(
                 {
                     "op": "set_channel_permissions",
                     "channel": name,
+                    "ref_step": ref,
                     "target": role,
                     "deny": ["view_channel"],
                 }
@@ -325,6 +333,13 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
                 notes.append(f"@{r.name} exists without {', '.join(missing)}; left as it is")
 
     def check_roles(names: list[str], where: str) -> list[str]:
+        odd = [n for n in names if odd_name(n)]
+        if odd:
+            notes.append(
+                f"{where}: role(s) {', '.join(odd)} left out (emoji or symbols in the name); "
+                "add them by hand"
+            )
+            names = [n for n in names if not odd_name(n)]
         unknown = [n for n in names if n.lower() not in planned_roles]
         if unknown:
             why = (
@@ -389,7 +404,7 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
             private, roles_ = True, list(cat.private_to)  # the category's privacy, made explicit
         if cat is not None and cat_exists:
             hidden = sorted(set(hidden) | set(cat.hidden_from))
-        have = chans.get(chan_key(ch.name))
+        have = chans.get((ch.type, chan_key(ch.name)))
         if have is not None:
             before = len(notes)
             visibility_notes(f"#{ch.name}", have, private, roles_, hidden)
@@ -400,7 +415,9 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
         a: dict = {"op": op, "name": ch.name}
         if category:
             a["category"] = category
-        if ch.topic:
+        if ch.topic and odd_name(ch.topic):
+            notes.append(f"#{ch.name}: topic left out (emoji or symbols in it)")
+        elif ch.topic:
             a["topic"] = ch.topic
         if cat_exists and (private or hidden):
             # The category is already on the server, so its permissions may not be the
@@ -409,15 +426,19 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
         if private:
             a["private"] = True
             if roles_:
-                a["private_to_roles"] = check_roles(roles_, f"#{ch.name}")
+                kept = check_roles(roles_, f"#{ch.name}")
+                if kept:
+                    a["private_to_roles"] = kept
         actions.append(a)
+        ref = len(actions)
         if hidden:
-            hide_steps(ch.name, hidden)
+            hide_steps(ch.name, hidden, ref)
         if ch.read_only:
             actions.append(
                 {
                     "op": "set_channel_permissions",
                     "channel": ch.name,
+                    "ref_step": ref,
                     "target": "@everyone",
                     "deny": ["send_messages"],
                 }
@@ -445,10 +466,12 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
             if c.private:
                 a["private"] = True
                 if c.private_to:
-                    a["private_to_roles"] = check_roles(c.private_to, f"category {c.name}")
+                    kept = check_roles(c.private_to, f"category {c.name}")
+                    if kept:
+                        a["private_to_roles"] = kept
             actions.append(a)
             if c.hidden_from:
-                hide_steps(c.name, c.hidden_from)
+                hide_steps(c.name, c.hidden_from, len(actions))
         for ch in c.channels:
             channel_steps(ch, c.name, c, have is not None)
     for ch in bp.channels:

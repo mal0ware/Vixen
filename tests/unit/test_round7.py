@@ -68,6 +68,7 @@ def test_existing_public_category_with_hidden_from_hides_new_channels():
         "channel": "newbie-free",
         "target": "Staff",
         "deny": ["view_channel"],
+        "ref_step": 1,
     }
 
 

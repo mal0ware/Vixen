@@ -129,7 +129,7 @@ KEYS = {
         "revoke",
     },
     "delete_role": {"role"},
-    "set_channel_permissions": {"channel", "target", "allow", "deny"},
+    "set_channel_permissions": {"channel", "target", "allow", "deny", "ref_step"},
     "add_member_role": {"member", "role"},
     "remove_member_role": {"member", "role"},
     "send_message": {"channel", "content"},
@@ -341,7 +341,7 @@ def has_hidden(text: str) -> bool:
     return bool(HIDDEN.search(text))
 
 
-BLUEPRINT_ONLY_KEYS = {"own_permissions"}
+BLUEPRINT_ONLY_KEYS = {"own_permissions", "ref_step"}
 
 
 def plan_problem(
@@ -405,6 +405,9 @@ def check_types(a: dict) -> None:
         if k in BOOL_KEYS:
             if not isinstance(v, bool):
                 raise TypeError(f"{k} must be true or false, not {v!r}")
+        elif k == "ref_step":
+            if isinstance(v, bool) or not isinstance(v, int) or v < 1:
+                raise TypeError("ref_step must be a step number")
         elif k == "position":
             if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= 500:
                 raise TypeError(f"position must be a whole number from 0 to 500, not {v!r}")
@@ -656,6 +659,13 @@ def show_when(dt: datetime) -> str:
 def grantable(name: str) -> bool:
     """Whether a plan may grant this permission name (checked by bit, like check_grantable)."""
     return name in discord.Permissions.VALID_FLAGS and not _bits(name) & ~GRANTABLE_MASK
+
+
+def with_view(o, view: bool):
+    """A copy of overwrite `o` (or a new one) with only View changed: other denies stay."""
+    o = discord.PermissionOverwrite(**dict(o)) if o is not None else discord.PermissionOverwrite()
+    o.view_channel = view
+    return o
 
 
 def strip_copied_view(ow: dict) -> dict:
@@ -1217,7 +1227,7 @@ class ClaudeBridge(commands.Cog):
             notes = [
                 line.lstrip("# ").strip()
                 for line in plan["blueprint"].splitlines()
-                if line.startswith(("# Left out:", "# Not covered", "# Warning"))
+                if line.startswith(("# Left out:", "# Not covered", "# Warning", "# Note"))
             ] + notes
             if not actions:
                 await m.reply(
@@ -1243,7 +1253,7 @@ class ClaudeBridge(commands.Cog):
             problem = f"I can't change {name!r}: it isn't on the managed list."
         pinned: list[dict] = []
         if problem is None and guild is not None:
-            ahead: dict[str, dict[str, int]] = {"role": {}, "category": {}, "channel": {}}
+            ahead: dict = {"role": {}, "category": {}, "channel": {}, "steps": pinned}
             for i, a in enumerate(actions, 1):
                 try:
                     pinned.append(await self.pin(guild, a, ahead))
@@ -1422,7 +1432,20 @@ class ClaudeBridge(commands.Cog):
         op = a["op"]
         top = self._me_top(g)
         c = None
-        if "channel" in a:
+        if a.get("ref_step"):
+            # A blueprint step on something an earlier step creates, named by step number.
+            n = a["ref_step"]
+            made = ahead.get("steps", [])
+            src = made[n - 1] if 0 < n <= len(made) else None
+            if (
+                src is None
+                or src["op"]
+                not in ("create_text_channel", "create_voice_channel", "create_category")
+                or str(src["name"]).lower() != str(a["channel"]).lower()
+            ):
+                raise LookupError(f"step {n} doesn't create {a['channel']!r}")
+            ids["channel"] = f"{NEW}{n}"
+        elif "channel" in a:
             new = later("channel", a["channel"])
             if not new and op == "set_channel_permissions":
                 new = later("category", a["channel"])
@@ -1788,14 +1811,14 @@ class ClaudeBridge(commands.Cog):
         ow = {}
         if a.get("private") or a.get("private_to_roles"):
             ow = strip_copied_view(ow)
-            ow[g.default_role] = discord.PermissionOverwrite(view_channel=False)
+            ow[g.default_role] = with_view(ow.get(g.default_role), False)
             for rid in a["_ids"].get("private_to_roles", []):
                 r = self.get_role(g, rid)
                 if r is None:
                     raise LookupError(f"role {rid} no longer exists")
                 check_overwrite_target(r, self._me_top(g))
-                ow[r] = discord.PermissionOverwrite(view_channel=True)
-            ow[g.me] = discord.PermissionOverwrite(view_channel=True)  # Vixen keeps access
+                ow[r] = with_view(ow.get(r), True)
+            ow[g.me] = with_view(ow.get(g.me), True)  # Vixen keeps access
         c = await g.create_category(a["name"], overwrites=ow, reason="Approved Claude plan")
         return self._undo_delete("channel", c, a["name"]) if c is not None else None
 
@@ -1813,14 +1836,14 @@ class ClaudeBridge(commands.Cog):
         )
         if a.get("private") or a.get("private_to_roles"):
             ow = strip_copied_view(ow)
-            ow[g.default_role] = discord.PermissionOverwrite(view_channel=False)
+            ow[g.default_role] = with_view(ow.get(g.default_role), False)
             for rid in a["_ids"].get("private_to_roles", []):
                 r = self.get_role(g, rid)
                 if r is None:
                     raise LookupError(f"role {rid} no longer exists")
                 check_overwrite_target(r, self._me_top(g))
-                ow[r] = discord.PermissionOverwrite(view_channel=True)
-            ow[g.me] = discord.PermissionOverwrite(view_channel=True)  # Vixen keeps access
+                ow[r] = with_view(ow.get(r), True)
+            ow[g.me] = with_view(ow.get(g.me), True)  # Vixen keeps access
         c = await g.create_text_channel(
             a["name"],
             category=cat,
@@ -1839,14 +1862,14 @@ class ClaudeBridge(commands.Cog):
         )
         if a.get("private") or a.get("private_to_roles"):
             ow = strip_copied_view(ow)
-            ow[g.default_role] = discord.PermissionOverwrite(view_channel=False)
+            ow[g.default_role] = with_view(ow.get(g.default_role), False)
             for rid in a["_ids"].get("private_to_roles", []):
                 r = self.get_role(g, rid)
                 if r is None:
                     raise LookupError(f"role {rid} no longer exists")
                 check_overwrite_target(r, self._me_top(g))
-                ow[r] = discord.PermissionOverwrite(view_channel=True)
-            ow[g.me] = discord.PermissionOverwrite(view_channel=True)  # Vixen keeps access
+                ow[r] = with_view(ow.get(r), True)
+            ow[g.me] = with_view(ow.get(g.me), True)  # Vixen keeps access
         c = await g.create_voice_channel(
             a["name"], category=cat, overwrites=ow, reason="Approved Claude plan"
         )

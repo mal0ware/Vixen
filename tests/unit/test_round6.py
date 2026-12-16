@@ -133,6 +133,7 @@ def test_export_keeps_per_role_hiding():
         "channel": "no-newbies",
         "target": "Newbies",
         "deny": ["view_channel"],
+        "ref_step": 1,
     }
 
 
