@@ -6,7 +6,8 @@ Pattern matches /coinflip:
     2. Acquire anti-spam cooldown
     3. Open one DB session
     4. Compute outcome (random)
-    5. Apply signed delta via change_cash (audit-logged + leaderboard-synced)
+    5. Settle via economy.settle_wager (funds check, then the signed delta;
+       audit-logged + leaderboard-synced)
     6. Reply with the outcome
 
 Both commands settle through `economy.settle_wager`, which locks the

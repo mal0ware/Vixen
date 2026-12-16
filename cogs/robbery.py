@@ -65,25 +65,31 @@ class RobberyCog(commands.Cog):
             )
             return
 
+        # The bot default pings nobody; this reply pings the target only.
+        ping_target = discord.AllowedMentions(users=[target])
+
         # Branch the reply on outcome. Each message uses public, non-
         # ephemeral replies so other users can see the action — robberies
         # are part of the social game.
         if result.outcome == "blocked":
             await ctx.reply(
                 f"🔒 {target.mention}'s padlock held — your attempt failed and "
-                f"their padlock is now broken."
+                f"their padlock is now broken.",
+                allowed_mentions=ping_target,
             )
         elif result.outcome == "succeeded":
             await ctx.reply(
                 f"💰 You robbed **{result.cash_moved:,}** cash from {target.mention}!\n"
-                f"Your balance: **{result.thief_balance:,}**."
+                f"Your balance: **{result.thief_balance:,}**.",
+                allowed_mentions=ping_target,
             )
         else:  # failed
             if result.cash_moved > 0:
                 await ctx.reply(
                     f"🚓 Caught! You paid **{result.cash_moved:,}** in penalties "
                     f"trying to rob {target.mention}.\n"
-                    f"Your balance: **{result.thief_balance:,}**."
+                    f"Your balance: **{result.thief_balance:,}**.",
+                    allowed_mentions=ping_target,
                 )
             else:
                 await ctx.reply("🚓 Caught! Lucky for you, you had no cash to lose.")

@@ -140,7 +140,10 @@ class _PickButton(Button):
                         session, view.owner_id, wager=view.wager, delta=delta, reason=reason
                     )
             except InsufficientFundsError as e:
-                cash_line = f"\n_(Couldn't settle wager: only {e.have:,} cash on hand.)_"
+                cash_line = (
+                    f"\n_(Wager void: it was **{view.wager:,}** but you have only "
+                    f"{e.have:,} cash. No cash moved.)_"
+                )
             except BalanceOverflowError:
                 cash_line = f"\n_(Couldn't settle wager: it would pass the {MAX_CASH:,} cap.)_"
             else:

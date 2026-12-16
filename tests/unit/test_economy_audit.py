@@ -548,7 +548,6 @@ def test_bot_never_pings_everyone_or_roles():
     assert bot.allowed_mentions is not None
     assert bot.allowed_mentions.everyone is False
     assert bot.allowed_mentions.roles is False
-    assert bot.allowed_mentions.users is True
 
 
 async def test_economy_cogs_register_valid_commands():
@@ -580,3 +579,216 @@ async def test_economy_cogs_register_valid_commands():
     finally:
         for ext in exts:
             await bot.unload_extension(ext)
+
+
+# --------------------------------------------------------------------------- #
+# Round 3: poller isolation, cog-level wager refusals, lottery, mentions
+# --------------------------------------------------------------------------- #
+
+
+async def test_reminder_poll_isolates_each_reminder(session, monkeypatch):
+    """A network error retries, an old one gives up, and a failing
+    mark_fired doesn't undo the others."""
+    import cogs.reminders as rc
+
+    now = datetime.now(UTC)
+    recent = now - timedelta(minutes=5)
+    flaky = await reminders.create(session, 1, "flaky", 1, now=recent)
+    stale = await reminders.create(session, 2, "stale", 1, now=now - timedelta(days=2))
+    unmarkable = await reminders.create(session, 3, "unmarkable", 1, now=recent)
+    fine = await reminders.create(session, 4, "fine", 1, now=recent)
+    await session.commit()
+
+    @asynccontextmanager
+    async def fake_session():
+        yield session
+        await session.commit()
+
+    real_mark = reminders.mark_fired
+
+    async def mark(s, rid):  # type: ignore[no-untyped-def]
+        if rid == unmarkable.id:
+            raise RuntimeError("db hiccup")
+        await real_mark(s, rid)
+
+    monkeypatch.setattr(rc, "get_session", fake_session)
+    monkeypatch.setattr(rc.reminders, "mark_fired", mark)
+    monkeypatch.setattr(
+        rc.reminders, "due", AsyncMock(return_value=[flaky, stale, unmarkable, fine])
+    )
+    network_down = SimpleNamespace(send=AsyncMock(side_effect=OSError("reset")))
+    ok = SimpleNamespace(send=AsyncMock())
+    bot = MagicMock()
+    bot.get_user = {1: network_down, 2: network_down, 3: ok, 4: ok}.get
+
+    cog = object.__new__(rc.RemindersCog)
+    cog.bot = bot
+    await rc.RemindersCog._poll.coro(cog)
+
+    async def fired(r: Reminder) -> bool:
+        row = await session.get(Reminder, r.id, populate_existing=True)
+        assert row is not None
+        return row.fired
+
+    assert not await fired(flaky)  # retried next tick
+    assert await fired(stale)  # 2 days overdue: given up
+    assert not await fired(unmarkable)  # its mark failed...
+    assert await fired(fine)  # ...without undoing this one
+
+
+def _wager_ctx(uid: int = 7):  # type: ignore[no-untyped-def]
+    return SimpleNamespace(author=SimpleNamespace(id=uid), reply=AsyncMock())
+
+
+def _patch_cog(module, session, monkeypatch):  # type: ignore[no-untyped-def]
+    @asynccontextmanager
+    async def fake_session():
+        yield session
+
+    monkeypatch.setattr(module, "get_session", fake_session)
+    monkeypatch.setattr(module, "try_acquire", AsyncMock(return_value=0.0))
+
+
+async def test_coinflip_cog_refuses_a_win_the_player_cannot_cover(session, monkeypatch):
+    import cogs.economy as eco
+
+    _patch_cog(eco, session, monkeypatch)
+    monkeypatch.setattr(eco.random, "randint", lambda a, b: 1)  # heads: a win
+    ctx = _wager_ctx()
+    await eco.EconomyCog.coinflip.callback(eco.EconomyCog(MagicMock()), ctx, 10_000)
+    assert "only have **0**" in ctx.reply.await_args.args[0]
+    assert await cash_of(session, 7) == 0
+
+
+async def test_dice_cog_refuses_a_win_the_player_cannot_cover(session, monkeypatch):
+    import cogs.games as games
+
+    _patch_cog(games, session, monkeypatch)
+    monkeypatch.setattr(games.random, "randint", lambda a, b: 1)  # snake eyes: 10x
+    ctx = _wager_ctx()
+    await games.GamesCog.dice.callback(games.GamesCog(MagicMock()), ctx, 10_000)
+    assert "only have **0**" in ctx.reply.await_args.args[0]
+    assert await cash_of(session, 7) == 0
+
+
+async def test_work_coinflip_dice_slots_answer_an_overflow(session, monkeypatch):
+    import cogs.economy as eco
+    import cogs.games as games
+
+    _patch_cog(eco, session, monkeypatch)
+    _patch_cog(games, session, monkeypatch)
+    # One shared `random` module: work randint(25, 125) -> 125, coinflip
+    # randint(0, 1) -> 1 (heads), dice randint(1, 6) -> 1 (snake eyes).
+    monkeypatch.setattr(eco.random, "randint", lambda a, b: 1 if a == 1 else b)
+    monkeypatch.setattr(games.random, "choice", lambda seq: seq[0])  # slots: jackpot
+    await change_cash(session, 7, MAX_CASH - 50, reason="seed")
+
+    eco_cog, games_cog = eco.EconomyCog(MagicMock()), games.GamesCog(MagicMock())
+    calls = [
+        (eco.EconomyCog.work, eco_cog, ()),
+        (eco.EconomyCog.coinflip, eco_cog, (100,)),
+        (games.GamesCog.dice, games_cog, (100,)),
+        (games.GamesCog.slots, games_cog, (100,)),
+    ]
+    for cmd, cog, args in calls:
+        ctx = _wager_ctx()
+        await cmd.callback(cog, ctx, *args)
+        assert "cap" in ctx.reply.await_args.args[0], cmd.name
+    assert await cash_of(session, 7) == MAX_CASH - 50
+
+
+async def test_fish_locks_the_user_before_reading_the_rod(session):
+    from vixen.services.fishing import do_fish
+
+    await shop.add_item(session, 1, "fishing_rod", 1)
+    locks = capture_locks(session)
+    sql = capture_sql(session)
+    await do_fish(session, 1)
+    assert locks and locks[0][0] == "users"
+    rod_read = next(i for i, s in enumerate(sql) if "FROM inventory_items" in s)
+    user_lock = next(i for i, s in enumerate(sql) if "FROM users" in s and "FOR UPDATE" in s)
+    assert user_lock < rod_read
+
+
+async def test_enter_and_draw_take_the_lottery_lock(session, monkeypatch):
+    calls: list[str] = []
+
+    async def spy(s):  # type: ignore[no-untyped-def]
+        calls.append("lock")
+
+    monkeypatch.setattr(lottery, "_lottery_lock", spy)
+    await shop.add_item(session, 1, "lottery_ticket", 1)
+    await lottery.enter(session, 1, 1)
+    await lottery.draw(session)
+    assert calls == ["lock", "lock"]
+
+
+async def test_lottery_lock_is_an_advisory_lock_on_postgres_only(session):
+    pg = SimpleNamespace(
+        get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="postgresql")),
+        execute=AsyncMock(),
+    )
+    await lottery._lottery_lock(pg)  # type: ignore[arg-type]
+    assert "pg_advisory_xact_lock" in str(pg.execute.await_args.args[0])
+    await lottery._lottery_lock(session)  # SQLite: a no-op, must not raise
+
+
+async def test_lottery_pays_a_near_cap_winner_up_to_the_cap(session):
+    await change_cash(session, 1, MAX_CASH - 100, reason="seed")
+    await shop.add_item(session, 1, "lottery_ticket", 2)
+    await lottery.enter(session, 1, 2)  # pot 1000
+    winner, paid, entries = await lottery.draw(session)
+    assert (winner, paid, entries) == (1, 100, 2)
+    assert await cash_of(session, 1) == MAX_CASH
+    assert (await session.execute(select(LotteryEntry))).first() is None
+
+    # Already at the cap: the draw still completes, paying nothing.
+    await shop.add_item(session, 2, "lottery_ticket", 1)
+    await lottery.enter(session, 2, 1)
+    await change_cash(session, 2, MAX_CASH, reason="seed")
+    assert await lottery.draw(session) == (2, 0, 1)
+
+
+def test_bot_pings_no_users_by_default():
+    from vixen.bot import VixenBot
+
+    bot = VixenBot(intents=discord.Intents.none(), prefix_callable=lambda *_: "!")
+    assert bot.allowed_mentions is not None
+    assert bot.allowed_mentions.users is False
+    assert bot.allowed_mentions.replied_user is True
+
+
+async def test_rob_reply_pings_only_the_target(monkeypatch):
+    import cogs.robbery as robbery_cog
+
+    monkeypatch.setattr(robbery_cog, "get_session", _null_session)
+    monkeypatch.setattr(robbery_cog, "try_acquire", AsyncMock(return_value=0.0))
+    result = robbery.RobResult(outcome="succeeded", cash_moved=5, thief_balance=5, target_balance=0)
+    monkeypatch.setattr(robbery_cog, "do_rob", AsyncMock(return_value=result))
+    target = SimpleNamespace(id=2, bot=False, display_name="t", mention="<@2>")
+    ctx = SimpleNamespace(author=SimpleNamespace(id=1), reply=AsyncMock())
+    await robbery_cog.RobberyCog.rob.callback(robbery_cog.RobberyCog(MagicMock()), ctx, target)
+    allowed = ctx.reply.await_args.kwargs["allowed_mentions"]
+    assert allowed.users == [target]
+
+
+async def test_lottery_winner_reply_pings_only_the_winner(monkeypatch):
+    import cogs.lottery as lottery_cog
+
+    monkeypatch.setattr(lottery_cog, "get_session", _null_session)
+    monkeypatch.setattr(lottery_cog, "draw", AsyncMock(return_value=(42, 1000, 2)))
+    bot = MagicMock()
+    bot.get_user = lambda uid: None
+    interaction = SimpleNamespace(
+        guild=object(),
+        user=SimpleNamespace(guild_permissions=SimpleNamespace(administrator=True)),
+        response=SimpleNamespace(send_message=AsyncMock()),
+    )
+    await lottery_cog.LotteryCog.draw_cmd.callback(lottery_cog.LotteryCog(bot), interaction)
+    allowed = interaction.response.send_message.await_args.kwargs["allowed_mentions"]
+    assert [u.id for u in allowed.users] == [42]
+
+
+async def test_rps_tie_without_funds_says_the_wager_is_void(session, monkeypatch):
+    text = await _play_rps(session, monkeypatch, wager=10, ai_pick=0)
+    assert "Wager void" in text and "No cash moved" in text

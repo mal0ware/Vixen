@@ -19,6 +19,7 @@ from discord.ext import commands
 from vixen.db import get_session
 from vixen.services.cooldown import try_acquire
 from vixen.services.economy import MAX_CASH, BalanceOverflowError, InvalidAmountError
+from vixen.services.items import ITEMS
 from vixen.services.lottery import NoEntriesError, draw, enter, pool
 from vixen.services.shop import InsufficientItemsError
 
@@ -146,9 +147,17 @@ class LotteryCog(commands.Cog):
         winner = self.bot.get_user(winner_id)
         winner_display = winner.mention if winner else f"<@{winner_id}>"
 
+        full_pot = entries * ITEMS["lottery_ticket"].price
+        capped = (
+            f" (the pot was **{full_pot:,}**; payouts stop at the **{MAX_CASH:,}** wallet cap)"
+            if pot_won < full_pot
+            else ""
+        )
         await interaction.response.send_message(
             f"🎉 The winner is {winner_display}!\n"
-            f"They take home **{pot_won:,}** cash from **{entries}** entries."
+            f"They take home **{pot_won:,}** cash from **{entries}** entries{capped}.",
+            # The bot default pings nobody; ping the winner only.
+            allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=winner_id)]),
         )
 
 

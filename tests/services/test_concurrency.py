@@ -13,7 +13,8 @@ import asyncio
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from vixen.models import InventoryItem, User
+from vixen.models import InventoryItem, LotteryEntry, User
+from vixen.services import lottery
 from vixen.services.economy import InsufficientFundsError, change_cash
 from vixen.services.robbery import TargetBrokeError, do_rob
 from vixen.services.shop import (
@@ -125,3 +126,27 @@ async def test_two_users_robbing_each_other_do_not_deadlock(
         if u is not None
     )
     assert total <= 2000  # robs move or burn cash, never create it
+
+
+async def test_lottery_draw_racing_an_enter_does_not_deadlock(
+    db_session: AsyncSession, _test_db_url: str
+):
+    """draw locks entries then the winner's user row; enter locks user, item,
+    entry. The advisory lock taken first in both keeps them from
+    overlapping. Every staked ticket is either in this draw or the next."""
+    await add_item(db_session, 1, "lottery_ticket", 2)
+    await lottery.enter(db_session, 1, 2)
+    await add_item(db_session, 1, "lottery_ticket", 1)
+    await db_session.commit()
+
+    drawn: list[tuple[int, int, int]] = []
+
+    async def do_draw(s):  # type: ignore[no-untyped-def]
+        drawn.append(await lottery.draw(s))
+
+    results = await _race(_test_db_url, do_draw, lambda s: lottery.enter(s, 1, 1))
+
+    assert results == [None, None]
+    _, _, entries_drawn = drawn[0]
+    left = await db_session.get(LotteryEntry, 1, populate_existing=True)
+    assert entries_drawn + (left.tickets if left else 0) == 3

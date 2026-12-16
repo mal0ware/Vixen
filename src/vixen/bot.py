@@ -81,7 +81,10 @@ def _make_prefix_callable():
 # --------------------------------------------------------------------------- #
 
 
-NO_MASS_PINGS = discord.AllowedMentions(everyone=False, roles=False, users=True, replied_user=True)
+# Replies often echo user text (an item key, a reminder, a name). By
+# default nothing in a message pings anyone except the reply's author;
+# commands that mean to ping someone pass AllowedMentions(users=[...]).
+NO_MASS_PINGS = discord.AllowedMentions(everyone=False, roles=False, users=False, replied_user=True)
 
 
 class VixenBot(commands.Bot):
@@ -99,9 +102,6 @@ class VixenBot(commands.Bot):
             command_prefix=prefix_callable,
             intents=intents,
             help_command=None,
-            # Replies often echo user input (an item key, a reminder, a
-            # name). Never let that text ping @everyone, @here or a role;
-            # user mentions (rob targets, lottery winners) still ping.
             allowed_mentions=NO_MASS_PINGS,
         )
 
