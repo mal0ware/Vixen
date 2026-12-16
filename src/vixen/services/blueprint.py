@@ -63,7 +63,32 @@ CHANNEL_KEYS = {
     "deny_everyone",
     "nsfw",
 }
-TOP_KEYS = {"name", "roles", "categories", "channels"}
+TOP_KEYS = {"name", "roles", "categories", "channels", "everyone_lacks"}
+
+# Everyday permissions a default @everyone has. A source whose @everyone lacks some of
+# them ("verify to chat") exports them as everyone_lacks, so the copy isn't more open.
+EVERYDAY = (
+    "send_messages",
+    "send_messages_in_threads",
+    "create_public_threads",
+    "create_private_threads",
+    "embed_links",
+    "attach_files",
+    "add_reactions",
+    "use_external_emojis",
+    "use_external_stickers",
+    "read_message_history",
+    "connect",
+    "speak",
+    "stream",
+    "use_voice_activation",
+    "use_application_commands",
+    "use_embedded_activities",
+    "send_voice_messages",
+    "send_polls",
+    "change_nickname",
+    "create_instant_invite",
+)
 
 
 class BlueprintError(ValueError):
@@ -105,6 +130,7 @@ class Role:
 @dataclass
 class Blueprint:
     name: str
+    everyone_lacks: list[str] = field(default_factory=list)
     roles: list[Role] = field(default_factory=list)
     categories: list[Category] = field(default_factory=list)
     channels: list[Channel] = field(default_factory=list)
@@ -185,6 +211,7 @@ def parse(text: str) -> Blueprint:
         raise BlueprintError(f"not valid YAML: {e}") from None
     d = _keys(data, TOP_KEYS, "blueprint")
     bp = Blueprint(name=_str(d.get("name"), "name"))
+    bp.everyone_lacks = _names(d.get("everyone_lacks"), "everyone_lacks")
     for i, r in enumerate(d.get("roles") or []):
         w = f"roles[{i}]"
         r = _keys(r, ROLE_KEYS, w)
@@ -389,6 +416,46 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
 
     role_ids = {r["name"].lower(): rid for rid, r in snap["roles"].items()}
     everyone = role_ids.get("@everyone")
+    target_everyone = set(snap["roles"].get(everyone, {}).get("perms", [])) if everyone else set()
+    lacks_now = [p for p in bp.everyone_lacks if p in target_everyone]
+    holders: dict[str, list[str]] = {}
+    for r in bp.roles:
+        have = {"read_messages" if n == "view_channel" else n for n in r.permissions}
+        mine = [p for p in lacks_now if p in have]
+        if mine and not odd_name(r.name):
+            holders[r.name] = mine
+    if lacks_now:
+        notes.append(
+            f"@everyone here can {', '.join(lacks_now)}, the blueprint's can't: every new "
+            "channel and category denies that to @everyone"
+            + (f" and allows it to {', '.join('@' + n for n in holders)}" if holders else "")
+            + "; existing channels and @everyone's server permissions are left as they are"
+        )
+
+    def everyday_steps(name: str, ref: int) -> None:
+        """The blueprint's @everyone lacks some everyday permissions: deny them here, and
+        give them back to the roles that hold them."""
+        if not lacks_now:
+            return
+        actions.append(
+            {
+                "op": "set_channel_permissions",
+                "channel": name,
+                "ref_step": ref,
+                "target": "@everyone",
+                "deny": list(lacks_now),
+            }
+        )
+        for role, perms in holders.items():
+            actions.append(
+                {
+                    "op": "set_channel_permissions",
+                    "channel": name,
+                    "ref_step": ref,
+                    "target": role,
+                    "allow": list(perms),
+                }
+            )
 
     def visibility_notes(
         label: str, have: dict, private: bool, to: list[str], hidden_from: list[str]
@@ -493,6 +560,7 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
         ref = len(actions)
         if hidden:
             hide_steps(ch.name, hidden, ref)
+        everyday_steps(ch.name, ref)
         deny = list(wanted_deny)
         if ch.read_only and "send_messages" not in deny:
             deny.append("send_messages")
@@ -548,6 +616,7 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
                         a["private_to_roles"] = kept
             actions.append(a)
             ref = len(actions)
+            everyday_steps(c.name, ref)
             if c.hidden_from:
                 hide_steps(c.name, c.hidden_from, ref)
             if c.deny_everyone:
@@ -739,6 +808,11 @@ def export(snap: dict) -> str:
         d["channels"] = chan_trim(d["channels"])
     loose = chan_trim(loose)
     out: dict = {"name": snap["name"]}
+    if everyone_id:
+        ev_perms = set(snap["roles"][everyone_id]["perms"])
+        lacks = [p for p in EVERYDAY if p not in ev_perms]
+        if lacks:
+            out["everyone_lacks"] = lacks
     if roles:
         out["roles"] = roles
     if categories:

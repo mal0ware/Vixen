@@ -1845,17 +1845,31 @@ class ClaudeBridge(commands.Cog):
         c = await g.create_category(a["name"], overwrites=ow, reason="Approved Claude plan")
         return self._undo_delete("channel", c, a["name"]) if c is not None else None
 
-    @staticmethod
-    def category_overwrites(cat) -> dict:
-        """A new channel starts with its category's overwrites, as in Discord's own UI."""
-        return dict(cat.overwrites) if cat is not None else {}
+    def category_overwrites(self, cat, g=None) -> dict:
+        """A new channel starts with its category's overwrites, as in Discord's own UI.
+
+        discord.py gives an uncached role back as Object(type=Role), which it would then
+        send as a member overwrite; such keys are swapped for the real role.
+        """
+        if cat is None:
+            return {}
+        out = {}
+        for target, ow in dict(cat.overwrites).items():
+            if (
+                isinstance(target, discord.Object)
+                and getattr(target, "type", None) is discord.Role
+                and g is not None
+            ):
+                target = self.get_role(g, target.id) or target
+            out[target] = ow
+        return out
 
     async def op_create_text_channel(self, g, a):
         cat = self.pinned_category(g, a)
         ow = (
-            strip_copied_view(self.category_overwrites(cat))
+            strip_copied_view(self.category_overwrites(cat, g))
             if a.get("own_permissions")
-            else self.category_overwrites(cat)
+            else self.category_overwrites(cat, g)
         )
         if a.get("private") or a.get("private_to_roles"):
             ow = strip_copied_view(ow)
@@ -1880,9 +1894,9 @@ class ClaudeBridge(commands.Cog):
     async def op_create_voice_channel(self, g, a):
         cat = self.pinned_category(g, a)
         ow = (
-            strip_copied_view(self.category_overwrites(cat))
+            strip_copied_view(self.category_overwrites(cat, g))
             if a.get("own_permissions")
-            else self.category_overwrites(cat)
+            else self.category_overwrites(cat, g)
         )
         if a.get("private") or a.get("private_to_roles"):
             ow = strip_copied_view(ow)
