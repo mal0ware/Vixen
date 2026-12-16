@@ -107,7 +107,7 @@ async def test_own_permissions_ignores_the_category_at_apply(tmp_path):
         ],
     )
     assert out[0].startswith("1. ok")
-    assert member not in made["overwrites"]  # the category's Members allow was not copied
+    assert made["overwrites"][member].view_channel is None  # the View allow was not copied
     assert made["overwrites"][g.default_role].view_channel is False
 
 

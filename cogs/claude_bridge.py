@@ -670,6 +670,28 @@ def strip_copied_view(ow: dict) -> dict:
     return out
 
 
+def overwrite_undo_problem(
+    g, c, t, before: tuple[int, int], after: tuple[int, int], private_after: bool | None = None
+) -> str | None:
+    """Why putting an overwrite back from `after` to `before` would be refused, or None.
+
+    The same rules as any plan: no powers, nothing allowed to @everyone, no reopening a
+    private channel to a role, and no taking back a View deny that keeps it private.
+    """
+    b_allow, b_deny = (discord.Permissions(v) for v in before)
+    a_deny = discord.Permissions(after[1])
+    private = is_private(g, c) if private_after is None else private_after
+    if b_allow.value & ~GRANTABLE_MASK:
+        return "the old overwrite allowed a power; restore it by hand"
+    if t.is_default() and b_allow.value:
+        return "plans may only deny permissions to @everyone"
+    if a_deny.view_channel and not b_deny.view_channel and (t.is_default() or private):
+        return "undoing this would let more people see a private channel; do it by hand"
+    if b_allow.view_channel and private and c.overwrites_for(t).view_channel is not True:
+        return "undoing this would reopen a private channel to a role; do it by hand"
+    return None
+
+
 def wrap_long(text: str, size: int) -> str:
     """Results only: break any line longer than `size` so nothing after it is lost."""
     out = []
@@ -1497,19 +1519,6 @@ class ClaudeBridge(commands.Cog):
                 raise PermissionError(
                     "@everyone can't see channels server-wide here; grant View Channel by hand"
                 )
-        if (
-            op in ("create_text_channel", "create_voice_channel")
-            and a.get("own_permissions")
-            and not a.get("private")
-            and "category" in ids
-            and not is_new(ids["category"])
-        ):
-            cat = g.get_channel(ids["category"])
-            if cat is not None and is_private(g, cat):
-                raise PermissionError(
-                    f"{a['category']} is private; a channel in it that doesn't copy its "
-                    "permissions must be private too"
-                )
         if op == "create_role":
             self.name_taken(g, a["name"])
             if later("role", a["name"]):
@@ -1564,6 +1573,14 @@ class ClaudeBridge(commands.Cog):
             before = c.overwrites_for(t)
             after = self.new_overwrite(before, a)
             out.append("overwrite " + overwrite_change(before, after))
+            b_pair = tuple(x.value for x in before.pair())
+            a_pair = tuple(x.value for x in after.pair())
+            hides = t.is_default() and after.view_channel is False
+            why = overwrite_undo_problem(
+                g, c, t, b_pair, a_pair, private_after=is_private(g, c) or hides
+            )
+            if why:
+                out.append("undo can't reverse this; change it back by hand")
         elif op == "delete_channel":
             c = g.get_channel(ids["channel"])
             if getattr(getattr(c, "type", None), "name", "") == "category":
@@ -1577,7 +1594,10 @@ class ClaudeBridge(commands.Cog):
         elif op in ("create_text_channel", "create_voice_channel") and a.get("category"):
             if a.get("own_permissions"):
                 vis = "private" if a.get("private") else "public"
-                out.append(f"doesn't copy {a['category']}'s permissions; {vis} as listed")
+                out.append(
+                    f"keeps every deny from {a['category']} but none of its View allows; "
+                    f"{vis} as listed"
+                )
             else:
                 out.append(f"starts with {a['category']}'s permissions")
         elif op == "send_message":
@@ -1619,14 +1639,27 @@ class ClaudeBridge(commands.Cog):
             raise LookupError(f"{what} was not resolved when the plan was shown")
         return cid
 
+    def made(self) -> dict:
+        """Objects created by the current applies, by ID (discord.py's create_role doesn't
+        put the role in the cache until the gateway event arrives)."""
+        if not hasattr(self, "_made"):
+            self._made = {}
+        return self._made
+
+    def get_role(self, g, rid):
+        return g.get_role(rid) or self.made().get(rid)
+
+    def get_channel(self, g, cid):
+        return g.get_channel(cid) or self.made().get(cid)
+
     def pinned_channel(self, g, a, key="channel"):
-        c = g.get_channel(self._by_id(g, a, key, "the channel"))
+        c = self.get_channel(g, self._by_id(g, a, key, "the channel"))
         if c is None:
             raise LookupError(f"{a.get(key)!r} no longer exists")
         return c
 
     def pinned_role(self, g, a, key="role", safe=True):
-        r = g.get_role(self._by_id(g, a, key, "the role"))
+        r = self.get_role(g, self._by_id(g, a, key, "the role"))
         if r is None:
             raise LookupError(f"{a.get(key)!r} no longer exists")
         if safe:
@@ -1640,7 +1673,7 @@ class ClaudeBridge(commands.Cog):
     def pinned_category(self, g, a):
         if not a.get("category"):
             return None
-        c = g.get_channel(self._by_id(g, a, "category", "the category"))
+        c = self.get_channel(g, self._by_id(g, a, "category", "the category"))
         if c is None:
             raise LookupError(f"category {a.get('category')!r} no longer exists")
         return c
@@ -1723,6 +1756,19 @@ class ClaudeBridge(commands.Cog):
             return None
         _, _, steps, tok = entry
         g = self.bot.get_guild(guild_id)
+        doomed = {
+            x["_ids"]["target"]
+            for x in steps
+            if x["op"] == "delete_created" and x.get("kind") == "channel"
+        }
+        steps = [
+            x
+            for x in steps
+            if not (
+                x["op"] in ("restore_overwrite", "restore_channel")
+                and x["_ids"].get("channel") in doomed
+            )
+        ]
         actions = []
         for x in steps:
             a = dict(x)
@@ -1734,8 +1780,8 @@ class ClaudeBridge(commands.Cog):
             actions.append(a)
         return Pending(guild_id, actions, generation=self.generation, is_undo=True, undo_token=tok)
 
-    @staticmethod
-    def _undo_delete(kind: str, obj, name: str) -> dict:
+    def _undo_delete(self, kind: str, obj, name: str) -> dict:
+        self.made()[obj.id] = obj
         return {"op": "delete_created", "kind": kind, "name": name, "_ids": {"target": obj.id}}
 
     async def op_create_category(self, g, a):
@@ -1744,7 +1790,7 @@ class ClaudeBridge(commands.Cog):
             ow = strip_copied_view(ow)
             ow[g.default_role] = discord.PermissionOverwrite(view_channel=False)
             for rid in a["_ids"].get("private_to_roles", []):
-                r = g.get_role(rid)
+                r = self.get_role(g, rid)
                 if r is None:
                     raise LookupError(f"role {rid} no longer exists")
                 check_overwrite_target(r, self._me_top(g))
@@ -1760,12 +1806,16 @@ class ClaudeBridge(commands.Cog):
 
     async def op_create_text_channel(self, g, a):
         cat = self.pinned_category(g, a)
-        ow = {} if a.get("own_permissions") else self.category_overwrites(cat)
+        ow = (
+            strip_copied_view(self.category_overwrites(cat))
+            if a.get("own_permissions")
+            else self.category_overwrites(cat)
+        )
         if a.get("private") or a.get("private_to_roles"):
             ow = strip_copied_view(ow)
             ow[g.default_role] = discord.PermissionOverwrite(view_channel=False)
             for rid in a["_ids"].get("private_to_roles", []):
-                r = g.get_role(rid)
+                r = self.get_role(g, rid)
                 if r is None:
                     raise LookupError(f"role {rid} no longer exists")
                 check_overwrite_target(r, self._me_top(g))
@@ -1782,12 +1832,16 @@ class ClaudeBridge(commands.Cog):
 
     async def op_create_voice_channel(self, g, a):
         cat = self.pinned_category(g, a)
-        ow = {} if a.get("own_permissions") else self.category_overwrites(cat)
+        ow = (
+            strip_copied_view(self.category_overwrites(cat))
+            if a.get("own_permissions")
+            else self.category_overwrites(cat)
+        )
         if a.get("private") or a.get("private_to_roles"):
             ow = strip_copied_view(ow)
             ow[g.default_role] = discord.PermissionOverwrite(view_channel=False)
             for rid in a["_ids"].get("private_to_roles", []):
-                r = g.get_role(rid)
+                r = self.get_role(g, rid)
                 if r is None:
                     raise LookupError(f"role {rid} no longer exists")
                 check_overwrite_target(r, self._me_top(g))
@@ -1882,7 +1936,7 @@ class ClaudeBridge(commands.Cog):
         allow = check_grantable(a.get("allow"))
         c = self.pinned_channel(g, a)
         check_channel_editable(g, c)
-        t = g.get_role(self._by_id(g, a, "target", "the target role"))
+        t = self.get_role(g, self._by_id(g, a, "target", "the target role"))
         if t is None:
             raise LookupError(f"{a.get('target')!r} no longer exists")
         if t.is_default() and allow:
@@ -2097,19 +2151,9 @@ class ClaudeBridge(commands.Cog):
         if [la.value, ld.value] != list(a["_after"]):
             raise LookupError("the overwrite changed since the plan; undo it by hand")
         allow, deny = (discord.Permissions(v) for v in a["_before"])
-        after_deny = discord.Permissions(a["_after"][1])
-        if after_deny.view_channel and not deny.view_channel:
-            if t.is_default() or is_private(g, c):
-                raise PermissionError(
-                    "undoing this would let more people see a private channel; do it by hand"
-                )
-        if allow.value & ~GRANTABLE_MASK:
-            raise PermissionError("the old overwrite allowed a power; restore it by hand")
-        if allow.view_channel:
-            # Same rule as a plan: reopening a private channel to a role is done by hand.
-            check_not_opening_private(g, c, t, ["view_channel"])
-        if t.is_default() and allow.value:
-            raise PermissionError("plans may only deny permissions to @everyone")
+        why = overwrite_undo_problem(g, c, t, tuple(a["_before"]), tuple(a["_after"]))
+        if why:
+            raise PermissionError(why)
         if not allow.value and not deny.value:
             await c.set_permissions(t, overwrite=None, reason="Undo of an approved Claude plan")
         else:
@@ -2194,8 +2238,12 @@ class ClaudeBridge(commands.Cog):
                 *(discord.Permissions(v) for v in a["_before"])
             )
             text = "overwrite " + overwrite_change(after, before)
-            if after.view_channel is False and before.view_channel is not False:
-                text += " (would make it more visible: refused, do it by hand)"
+            c = g.get_channel(a["_ids"]["channel"])
+            t = g.get_role(a["_ids"]["target"])
+            if c is not None and t is not None:
+                why = overwrite_undo_problem(g, c, t, tuple(a["_before"]), tuple(a["_after"]))
+                if why:
+                    text += f" (will be refused: {why})"
             return text
         if op == "delete_message":
             return "deletes the message Vixen posted"

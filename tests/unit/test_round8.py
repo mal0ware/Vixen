@@ -71,18 +71,34 @@ def test_own_permissions_is_for_blueprints_only():
     assert cb.plan_problem([a], blueprint=True) is None
 
 
-async def test_public_own_permissions_channel_refused_in_a_private_category(tmp_path):
+async def test_own_permissions_keeps_the_categorys_denies(tmp_path):
+    """A Muted Send deny and @everyone's View deny on the category stay on the new channel."""
     cog = t.make_cog(tmp_path)
     g = cog.bot.guilds[0]
+    me = t.FakeMember(999, "vixen")
+    me.top_role = g.me.top_role
+    g.me = me
+    muted = t.role_named(g, "Member")
     cat = t.FakeChannel("Vault", 50)
-    cat.overwrites = {g.default_role: discord.PermissionOverwrite(view_channel=False)}
+    cat.overwrites = {
+        g.default_role: discord.PermissionOverwrite(view_channel=False),
+        muted: discord.PermissionOverwrite(send_messages=False),
+    }
     g.categories = [cat]
     g.channels.append(cat)
+    made = {}
+
+    async def create_text_channel(name, **kw):
+        made.update(kw)
+
+    g.create_text_channel = create_text_channel
     out = await t.run(
         cog,
         [{"op": "create_text_channel", "name": "x", "category": "Vault", "own_permissions": True}],
     )
-    assert "FAILED" in out[0] and "must be private too" in out[0]
+    assert out[0].startswith("1. ok")
+    assert made["overwrites"][g.default_role].view_channel is False
+    assert made["overwrites"][muted].send_messages is False
 
 
 async def test_own_permissions_preview_says_what_happens(tmp_path):
@@ -101,7 +117,9 @@ async def test_own_permissions_preview_says_what_happens(tmp_path):
             "own_permissions": True,
         },
     )
-    assert "doesn't copy Lobby's permissions; private as listed" in cog.describe(a)
+    assert "keeps every deny from Lobby but none of its View allows; private as listed" in (
+        cog.describe(a)
+    )
 
 
 async def test_undo_will_not_make_a_channel_public_again(tmp_path):
@@ -120,7 +138,7 @@ async def test_undo_will_not_make_a_channel_public_again(tmp_path):
         ],
     )
     line = cog.describe(cog.undo_plan(MANAGED).actions[0])
-    assert "refused, do it by hand" in line
+    assert "will be refused" in line
     _, out = await tu.undo(cog)
     assert "FAILED" in out[0] and "more people see" in out[0]
     assert general.overwrites[g.default_role].view_channel is False

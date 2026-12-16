@@ -334,6 +334,7 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
         return names
 
     role_ids = {r["name"].lower(): rid for rid, r in snap["roles"].items()}
+    everyone = role_ids.get("@everyone")
 
     def visibility_notes(
         label: str, have: dict, private: bool, to: list[str], hidden_from: list[str]
@@ -351,7 +352,12 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
             pair = ows.get(f"role:{rid}", {})
             if "read_messages" in pair.get("deny", []):
                 return False
-            return "read_messages" in pair.get("allow", []) or not _hidden(snap, have)
+            if "read_messages" in pair.get("allow", []) or not _hidden(snap, have):
+                return True
+            # On a gated server a role can see channels through its server-wide permission.
+            role = snap["roles"].get(rid, {})
+            everyone_deny = "read_messages" in ows.get(f"role:{everyone}", {}).get("deny", [])
+            return "read_messages" in role.get("perms", []) and not everyone_deny
 
         for name in hidden_from:
             rid = role_ids.get(name.lower())
@@ -362,15 +368,14 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
                 )
         if private:
             allowed = {name.lower() for name in to}
-            for key, pair in ows.items():
-                kind, _, rid = key.partition(":")
-                role = snap["roles"].get(rid)
-                if kind == "role" and role and "read_messages" in pair.get("allow", []):
-                    if role["name"].lower() not in allowed and role["name"] != "@everyone":
-                        notes.append(
-                            f"{label} already exists and is also visible to "
-                            f"@{role['name']}; change it by hand if that's wrong"
-                        )
+            for rid, role in snap["roles"].items():
+                if role["name"] == "@everyone" or role["name"].lower() in allowed:
+                    continue
+                if sees(rid):
+                    notes.append(
+                        f"{label} already exists and is also visible to "
+                        f"@{role['name']}; change it by hand if that's wrong"
+                    )
 
     def channel_steps(
         ch: Channel, category: str | None, cat: Category | None = None, cat_exists: bool = False
@@ -569,6 +574,11 @@ def export(snap: dict) -> str:
     body = yaml.safe_dump(out, sort_keys=False, allow_unicode=True, width=100)
     head = "".join(f"# Left out: {x}\n" for x in sorted(set(left_out)))
     head += "# Not covered by blueprints: NSFW, slowmode, role and channel order.\n"
+    if everyone_id and "read_messages" not in snap["roles"][everyone_id]["perms"]:
+        head += (
+            "# Note: this server hides channels from @everyone server-wide; roles see "
+            "channels through their own permissions, which a copy leaves out.\n"
+        )
     text = head + body
     if len(text.encode("utf-8")) > MAX_BYTES:
         text = f"# Warning: larger than {MAX_BYTES} bytes; split it before applying.\n" + text
