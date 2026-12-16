@@ -70,6 +70,23 @@ TOP_KEYS = {"name", "roles", "categories", "channels", "everyone_lacks"}
 # source whose @everyone lacks some of them ("verify to chat", no @everyone pings) exports
 # them as everyone_lacks, so the copy isn't more open than the source.
 EVERYDAY = tuple(n for n, _ in discord.Permissions() if n != "read_messages")
+# Permissions that only exist server-wide: a channel overwrite can't take them away.
+SERVER_ONLY = frozenset(
+    {
+        "administrator",
+        "kick_members",
+        "ban_members",
+        "manage_guild",
+        "view_audit_log",
+        "view_guild_insights",
+        "change_nickname",
+        "manage_nicknames",
+        "moderate_members",
+        "view_creator_monetization_analytics",
+        "manage_expressions",
+        "create_expressions",
+    }
+)
 
 
 class BlueprintError(ValueError):
@@ -174,8 +191,6 @@ def _channel(d: Any, where: str) -> Channel:
         ch.deny_everyone = [
             n for n in ch.deny_everyone if n not in ("view_channel", "read_messages")
         ]
-    if kind == "voice" and ch.nsfw:
-        raise BlueprintError(f"{where}: nsfw is for text channels")
     ch.private = ch.private or bool(ch.private_to)
     if kind == "voice" and (ch.topic or ch.read_only):
         raise BlueprintError(f"{where}: voice channels have no topic or read_only")
@@ -433,7 +448,13 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
     role_ids = {r["name"].lower(): rid for rid, r in snap["roles"].items()}
     everyone = role_ids.get("@everyone")
     target_everyone = set(snap["roles"].get(everyone, {}).get("perms", [])) if everyone else set()
-    lacks_now = [p for p in bp.everyone_lacks if p in target_everyone]
+    server_only = [p for p in bp.everyone_lacks if p in SERVER_ONLY and p in target_everyone]
+    lacks_now = [p for p in bp.everyone_lacks if p in target_everyone and p not in SERVER_ONLY]
+    if server_only:
+        notes.append(
+            f"@everyone here has {', '.join(server_only)}, the blueprint's doesn't; those are "
+            "server-wide only, so change @everyone's server permissions by hand"
+        )
     holders: dict[str, list[str]] = {}
     for r in bp.roles:
         have = {"read_messages" if n == "view_channel" else n for n in r.permissions}
@@ -456,7 +477,9 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
             + "; existing channels and @everyone's server permissions are left as they are"
         )
 
-    def everyday_steps(name: str, ref: int) -> None:
+    def everyday_steps(
+        name: str, ref: int, kept_denied: set[str] | frozenset = frozenset()
+    ) -> None:
         """The blueprint's @everyone lacks some everyday permissions: deny them here, and
         give them back to the roles that hold them."""
         if not lacks_now:
@@ -471,13 +494,18 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
             }
         )
         for role, perms in holders.items():
+            # A role allow beats an @everyone deny on the same channel, so never give back
+            # what this channel denies to everyone (read_only, deny_everyone).
+            give = [p for p in perms if p not in kept_denied]
+            if not give:
+                continue
             actions.append(
                 {
                     "op": "set_channel_permissions",
                     "channel": name,
                     "ref_step": ref,
                     "target": role,
-                    "allow": list(perms),
+                    "allow": give,
                 }
             )
 
@@ -549,6 +577,11 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
         if have is not None:
             before = len(notes)
             visibility_notes(f"#{ch.name}", have, private, roles_, hidden)
+            if ch.nsfw and not have.get("nsfw"):
+                notes.append(
+                    f"#{ch.name} already exists and is NOT age-restricted, but the blueprint "
+                    "wants it NSFW; change it by hand"
+                )
             ev = have.get("overwrites", {}).get(f"role:{everyone}", {}).get("deny", [])
             want = set(wanted_deny) | ({"send_messages"} if ch.read_only else set())
             lacking = sorted(n for n in want if n not in ev)
@@ -584,7 +617,11 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
         ref = len(actions)
         if hidden:
             hide_steps(ch.name, hidden, ref)
-        everyday_steps(ch.name, ref)
+        everyday_steps(
+            ch.name,
+            ref,
+            set(wanted_deny) | ({"send_messages"} if ch.read_only else set()),
+        )
         deny = list(wanted_deny)
         if ch.read_only and "send_messages" not in deny:
             deny.append("send_messages")
@@ -640,7 +677,7 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
                         a["private_to_roles"] = kept
             actions.append(a)
             ref = len(actions)
-            everyday_steps(c.name, ref)
+            everyday_steps(c.name, ref, set(c.deny_everyone))
             if c.hidden_from:
                 hide_steps(c.name, c.hidden_from, ref)
             if c.deny_everyone:
@@ -760,7 +797,7 @@ def export(snap: dict) -> str:
         ev = c.get("overwrites", {}).get(f"role:{everyone_id}", {})
         if "send_messages" in ev.get("deny", []) and c["type"] != "voice":
             d["read_only"] = True
-        if c.get("nsfw") and c["type"] == "text":
+        if c.get("nsfw") and c["type"] in ("text", "voice"):
             d["nsfw"] = True
         h = hidden_from(c)
         if _hidden(snap, c) or c["_lock"]:

@@ -115,7 +115,14 @@ KEYS = {
         "own_permissions",
         "nsfw",
     },
-    "create_voice_channel": {"name", "category", "private", "private_to_roles", "own_permissions"},
+    "create_voice_channel": {
+        "name",
+        "category",
+        "private",
+        "private_to_roles",
+        "own_permissions",
+        "nsfw",
+    },
     "edit_channel": {"channel", "name", "topic", "category", "position"},
     "delete_channel": {"channel"},
     "create_role": {"name", "color", "hoist", "mentionable", "permissions"},
@@ -1646,7 +1653,7 @@ class ClaudeBridge(commands.Cog):
                 out.append(f"starts with {a['category']}'s permissions")
         elif op == "send_message":
             out.append("posts publicly; undo deletes it")
-        if op == "create_text_channel" and a.get("nsfw"):
+        if op in ("create_text_channel", "create_voice_channel") and a.get("nsfw"):
             out.append("age-restricted (NSFW)")
         elif op == "schedule_post":
             when = show_when(datetime.fromisoformat(a["_at"]))
@@ -1912,7 +1919,11 @@ class ClaudeBridge(commands.Cog):
                 ow[r] = with_view(ow.get(r), True)
             ow[g.me] = with_view(ow.get(g.me), True)  # Vixen keeps access
         c = await g.create_voice_channel(
-            a["name"], category=cat, overwrites=ow, reason="Approved Claude plan"
+            a["name"],
+            category=cat,
+            overwrites=ow,
+            nsfw=bool(a.get("nsfw", False)),
+            reason="Approved Claude plan",
         )
         return self._undo_delete("channel", c, a["name"]) if c is not None else None
 
