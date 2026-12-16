@@ -395,7 +395,13 @@ def _hidden(snap: dict, c: dict) -> bool:
     return not server_view and "read_messages" not in ow.get("allow", [])
 
 
-def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False) -> Compiled:
+def compile_plan(
+    bp: Blueprint,
+    snap: dict,
+    grantable=None,
+    gated: bool = False,
+    unreachable: frozenset[str] | set[str] = frozenset(),
+) -> Compiled:
     """Plan steps that create what the blueprint has and the server lacks.
 
     Existing things are left alone; differences are listed in notes so the
@@ -537,6 +543,12 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
                     "in new channels (a plan can't grant it): the copy is stricter for them"
                 )
             mine = kept
+        if mine and r.name.lower() in unreachable:
+            notes.append(
+                f"@{r.name} is above Vixen or run by a bot here, so it isn't given back "
+                f"{', '.join(mine)} in new channels: stricter for them"
+            )
+            mine = []
         if mine and not odd_name(r.name):
             holders[r.name] = mine
     if lacks_now:
@@ -561,6 +573,8 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
                     "deny": list(perms),
                 }
             )
+
+    held: dict[tuple[str, tuple[str, ...]], list[str]] = {}
 
     def everyday_steps(
         name: str,
@@ -591,10 +605,7 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
             give = [p for p in perms if p not in kept_denied and p not in denied_any]
             held_back = [p for p in perms if p in denied_any and p not in kept_denied]
             if held_back:
-                notes.append(
-                    f"{name}: @{role} isn't given back {', '.join(held_back)}, which another "
-                    "role is denied there: the copy is stricter for them"
-                )
+                held.setdefault((role, tuple(held_back)), []).append(name)
             if not give:
                 continue
             actions.append(
@@ -709,6 +720,13 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
         if cat is not None:
             for k, v in cat.deny_roles.items():
                 role_deny[k] = list(dict.fromkeys([*role_deny.get(k, []), *v]))
+        blocked = [n for n in [*hidden, *role_deny] if n.lower() in unreachable]
+        if blocked:
+            notes.append(
+                f"#{ch.name} skipped: it should hide from or deny {', '.join(blocked)}, which is "
+                "above Vixen or run by a bot here; create it by hand"
+            )
+            return
         odd_hidden = [n for n in [*hidden, *role_deny] if odd_name(n)]
         if odd_hidden:
             notes.append(
@@ -846,6 +864,20 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
             channel_steps(ch, c.name, c, have is not None)
     for ch in bp.channels:
         channel_steps(ch, None)
+    if held:
+        # One line per role, and the way to an exact copy first.
+        notes.insert(
+            0,
+            "Some roles can't be given back what @everyone lacks, because another role is "
+            "denied it in the same place (a role allow beats a role deny). For an exact copy, "
+            "take those permissions off @everyone in this server's Settings, then run the copy "
+            "again.",
+        )
+        for (role, perms), places in held.items():
+            notes.append(
+                f"@{role} isn't given back {', '.join(perms)} in {len(places)} place(s) "
+                f"({', '.join(places[:8])}{'...' if len(places) > 8 else ''}): stricter for them"
+            )
     actions = merge_overwrite_steps(actions)
     if any(a["op"] == "create_role" for a in actions):
         notes.append(
@@ -1076,7 +1108,9 @@ def export(snap: dict) -> str:
     head = "".join(f"# Left out: {x}\n" for x in sorted(set(left_out)))
     head += (
         "# Not covered by blueprints: slowmode, voice user limit and bitrate, "
-        "role and channel order.\n"
+        "role and channel order, role icons.\n"
+        "# Server settings not copied (set them by hand): verification level, explicit "
+        "content filter, 2FA for moderators, AutoMod rules, onboarding, welcome screen.\n"
     )
     if everyone_id and "read_messages" not in snap["roles"][everyone_id]["perms"]:
         head += (
