@@ -42,10 +42,10 @@ import yaml
 
 from vixen.services.embeds import has_emoji
 
-MAX_BYTES = 64_000
-MAX_ROLES = 30
-MAX_CATEGORIES = 20
-MAX_CHANNELS = 100
+MAX_BYTES = 256_000
+MAX_ROLES = 250  # Discord's own limit
+MAX_CATEGORIES = 50
+MAX_CHANNELS = 500  # Discord's own limit
 MAX_NAME = 100
 MAX_TOPIC = 1024
 
@@ -336,7 +336,8 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
                     notes.append(f"@{r.name} exists with color {have['color']}; left as it is")
                 elif k != "color" and want != have[k]:
                     notes.append(f"@{r.name} exists with {k}={have[k]}; left as it is")
-            missing = sorted(set(r.permissions) - set(have["perms"]))
+            alias = {"view_channel": "read_messages"}
+            missing = sorted({alias.get(n, n) for n in r.permissions} - set(have["perms"]))
             if missing:
                 notes.append(f"@{r.name} exists without {', '.join(missing)}; left as it is")
 
@@ -410,7 +411,9 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
         hidden = list(ch.hidden_from)
         if cat is not None and not private and cat.private and cat_exists:
             private, roles_ = True, list(cat.private_to)  # the category's privacy, made explicit
-        if cat is not None and cat_exists:
+        if cat is not None:
+            # Always its own deny steps: a new channel copies the category from Discord's
+            # cache, which may not have the category's hide yet.
             hidden = sorted(set(hidden) | set(cat.hidden_from))
         odd_hidden = [n for n in hidden if odd_name(n)]
         if odd_hidden:
@@ -556,11 +559,15 @@ def export(snap: dict) -> str:
                     out.append(role["name"])
                 elif role:
                     left_out.append(f"#{c['name']}: hidden from the bot role {role['name']}")
+            if kind == "role" and rid != everyone_id and "read_messages" in pair["allow"]:
+                role = snap["roles"].get(rid)
+                if role and role["managed"]:
+                    left_out.append(f"#{c['name']}: the bot role {role['name']} may see it")
             if kind == "role":
                 # What the blueprint keys express: View allow/deny, and @everyone's Send deny.
                 allow = set(pair["allow"]) - {"read_messages"}
                 deny = set(pair["deny"]) - {"read_messages"}
-                if rid == everyone_id and c["type"] != "voice":
+                if rid == everyone_id and c["type"] == "text":
                     deny -= {"send_messages"}  # expressed as read_only
                 extra = [f"allow {n}" for n in sorted(allow)] + [f"deny {n}" for n in sorted(deny)]
                 if extra:
@@ -651,7 +658,10 @@ def export(snap: dict) -> str:
         out["channels"] = loose
     body = yaml.safe_dump(out, sort_keys=False, allow_unicode=True, width=100)
     head = "".join(f"# Left out: {x}\n" for x in sorted(set(left_out)))
-    head += "# Not covered by blueprints: NSFW, slowmode, role and channel order.\n"
+    head += (
+        "# Not covered by blueprints: NSFW, slowmode, voice user limit and bitrate, "
+        "role and channel order.\n"
+    )
     if everyone_id and "read_messages" not in snap["roles"][everyone_id]["perms"]:
         head += (
             "# Note: this server hides channels from @everyone server-wide; roles see "

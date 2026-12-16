@@ -1309,7 +1309,7 @@ class ClaudeBridge(commands.Cog):
             # Never approve steps that weren't shown in full: refuse instead of cutting.
             await m.reply(
                 f"{reply[:1500]}\n\nRefused: the plan is too long to show in full. "
-                "Ask for it in smaller parts.",
+                "Ask for it in smaller parts (for a blueprint, a few categories at a time).",
                 mention_author=False,
                 allowed_mentions=none,
             )
