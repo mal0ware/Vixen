@@ -117,7 +117,7 @@ async def test_own_permissions_preview_says_what_happens(tmp_path):
             "own_permissions": True,
         },
     )
-    assert "keeps every deny from Lobby but none of its View allows; private as listed" in (
+    assert "keeps every deny from Lobby but none of its allows; private as listed" in (
         cog.describe(a)
     )
 

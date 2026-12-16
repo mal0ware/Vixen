@@ -146,6 +146,18 @@ def _keys(d: Any, allowed: set[str], where: str) -> dict:
     return d
 
 
+def canonical(name: str, where: str) -> str:
+    """A permission name as the snapshot spells it (view_channel is read_messages,
+    use_external_emojis is external_emojis); unknown names are refused."""
+    if name not in discord.Permissions.VALID_FLAGS:
+        raise BlueprintError(f"{where}: unknown permission {name!r}")
+    bit = discord.Permissions(**{name: True}).value
+    for n, on in discord.Permissions(bit):
+        if on:
+            return n
+    return name
+
+
 def _str(v: Any, where: str, limit: int = MAX_NAME, required: bool = True) -> str | None:
     if v is None and not required:
         return None
@@ -207,7 +219,9 @@ def parse(text: str) -> Blueprint:
         raise BlueprintError(f"not valid YAML: {e}") from None
     d = _keys(data, TOP_KEYS, "blueprint")
     bp = Blueprint(name=_str(d.get("name"), "name"))
-    bp.everyone_lacks = _names(d.get("everyone_lacks"), "everyone_lacks")
+    bp.everyone_lacks = [
+        canonical(n, "everyone_lacks") for n in _names(d.get("everyone_lacks"), "everyone_lacks")
+    ]
     for i, r in enumerate(d.get("roles") or []):
         w = f"roles[{i}]"
         r = _keys(r, ROLE_KEYS, w)
@@ -217,7 +231,10 @@ def parse(text: str) -> Blueprint:
                 color=_str(r.get("color"), f"{w}.color", 7, required=False),
                 hoist=_bool(r.get("hoist", False), f"{w}.hoist"),
                 mentionable=_bool(r.get("mentionable", False), f"{w}.mentionable"),
-                permissions=_names(r.get("permissions"), f"{w}.permissions"),
+                permissions=[
+                    canonical(n, f"{w}.permissions")
+                    for n in _names(r.get("permissions"), f"{w}.permissions")
+                ],
             )
         )
     for i, c in enumerate(d.get("categories") or []):
@@ -449,7 +466,17 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
     everyone = role_ids.get("@everyone")
     target_everyone = set(snap["roles"].get(everyone, {}).get("perms", [])) if everyone else set()
     server_only = [p for p in bp.everyone_lacks if p in SERVER_ONLY and p in target_everyone]
-    lacks_now = [p for p in bp.everyone_lacks if p in target_everyone and p not in SERVER_ONLY]
+    lacks_view = "read_messages" in bp.everyone_lacks and "read_messages" in target_everyone
+    if lacks_view:
+        notes.append(
+            "the blueprint's @everyone can't see channels server-wide: every new channel and "
+            "category is made private"
+        )
+    lacks_now = [
+        p
+        for p in bp.everyone_lacks
+        if p in target_everyone and p not in SERVER_ONLY and p != "read_messages"
+    ]
     if server_only:
         notes.append(
             f"@everyone here has {', '.join(server_only)}, the blueprint's doesn't; those are "
@@ -558,8 +585,10 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
             return
         private, roles_ = ch.private, list(ch.private_to)
         hidden = list(ch.hidden_from)
-        if cat is not None and not private and cat.private and cat_exists:
+        if cat is not None and not private and cat.private:
             private, roles_ = True, list(cat.private_to)  # the category's privacy, made explicit
+        if lacks_view and not private:
+            private = True  # the source hides channels from @everyone server-wide
         wanted_deny = list(ch.deny_everyone)
         if cat is not None:
             # Always its own deny steps: a new channel copies the category from Discord's
@@ -603,9 +632,10 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
             notes.append(f"#{ch.name}: topic left out (emoji or symbols in it)")
         elif ch.topic:
             a["topic"] = ch.topic
-        if cat_exists and (private or hidden or wanted_deny):
-            # The category is already on the server, so its permissions may not be the
-            # blueprint's: the channel gets the blueprint's own instead of copying them.
+        if category:
+            # The channel states all of the blueprint's permissions itself and keeps only the
+            # category's denies: copying the category's allows (which Discord's cache may or
+            # may not show yet) could make it more open than the blueprint.
             a["own_permissions"] = True
         if private:
             a["private"] = True
@@ -669,7 +699,7 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
                 notes.append(f"category {c.name} already exists; new channels copy its permissions")
         else:
             a = {"op": "create_category", "name": c.name}
-            if c.private:
+            if c.private or lacks_view:
                 a["private"] = True
                 if c.private_to:
                     kept = check_roles(c.private_to, f"category {c.name}")

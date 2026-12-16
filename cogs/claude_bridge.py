@@ -186,6 +186,8 @@ name: Study group
 roles: [{{name: Member, color: "#5865F2", hoist: true, permissions: [send_messages]}}]
 categories: [{{name: Info, private_to: [Staff], channels: [{{name: rules, read_only: true}}]}}]
 channels: [{{name: general, topic: Hello}}, {{name: lounge, type: voice}}]
+Optional keys: private, private_to, hidden_from, deny_everyone, read_only, nsfw on
+channels and categories; everyone_lacks at the top for permissions @everyone lacks.
 Vixen only adds what is missing; it never edits or deletes for a blueprint.
 Times ("at", "start", "end") are "in 30m", "in 2h", "in 3d" or ISO 8601 like
 "2026-12-20T18:00Z"; a time without a zone is UTC. "every" is like 1d or 1w.
@@ -674,6 +676,16 @@ def with_view(o, view: bool):
     o = discord.PermissionOverwrite(**dict(o)) if o is not None else discord.PermissionOverwrite()
     o.view_channel = view
     return o
+
+
+def strip_copied_allows(ow: dict) -> dict:
+    """For own_permissions: keep every deny copied from the category, drop every allow,
+    so the channel is never more open than the category or the plan."""
+    out = {}
+    for target, o in ow.items():
+        _, deny = o.pair()
+        out[target] = discord.PermissionOverwrite.from_pair(discord.Permissions.none(), deny)
+    return out
 
 
 def strip_copied_view(ow: dict) -> dict:
@@ -1646,8 +1658,7 @@ class ClaudeBridge(commands.Cog):
             if a.get("own_permissions"):
                 vis = "private" if a.get("private") else "public"
                 out.append(
-                    f"keeps every deny from {a['category']} but none of its View allows; "
-                    f"{vis} as listed"
+                    f"keeps every deny from {a['category']} but none of its allows; {vis} as listed"
                 )
             else:
                 out.append(f"starts with {a['category']}'s permissions")
@@ -1877,7 +1888,7 @@ class ClaudeBridge(commands.Cog):
     async def op_create_text_channel(self, g, a):
         cat = self.pinned_category(g, a)
         ow = (
-            strip_copied_view(self.category_overwrites(cat, g))
+            strip_copied_allows(self.category_overwrites(cat, g))
             if a.get("own_permissions")
             else self.category_overwrites(cat, g)
         )
@@ -1904,7 +1915,7 @@ class ClaudeBridge(commands.Cog):
     async def op_create_voice_channel(self, g, a):
         cat = self.pinned_category(g, a)
         ow = (
-            strip_copied_view(self.category_overwrites(cat, g))
+            strip_copied_allows(self.category_overwrites(cat, g))
             if a.get("own_permissions")
             else self.category_overwrites(cat, g)
         )
