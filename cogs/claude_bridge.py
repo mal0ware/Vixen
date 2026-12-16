@@ -733,7 +733,8 @@ class ClaudeBridge(commands.Cog):
             if not journal.watching(g.id):
                 continue
             try:
-                text = await journal.report(g, 7)
+                quick = getattr(journal, "report_quick", None) or journal.report
+                text = await quick(g, 7)  # time-limited: a slow DB can't stall Claude
             except Exception:
                 log.exception("claude_journal_context_failed")
                 continue

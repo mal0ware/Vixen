@@ -232,3 +232,31 @@ async def test_snapshot_only_stored_when_layout_changes(session):
     _, new = await js.latest_snapshot(session, G)
     assert new["roles"]["2"]["name"] == "Members"
     assert await js.latest_snapshot(session, 12345) is None
+
+
+async def test_prune_deletes_old_rows_but_keeps_a_baseline(session):
+    await msg(session, 1, at=T0 - timedelta(days=120))
+    await msg(session, 2, at=T0 - timedelta(days=10))
+    await js.add_event(session, G, "member_join", "old", now=T0 - timedelta(days=100))
+    await js.add_event(session, G, "member_join", "new", now=T0)
+    snap = ss.take(guild())
+    for i, days in enumerate((200, 150, 5)):
+        changed = copy.deepcopy(snap)
+        changed["roles"]["2"]["name"] = f"v{i}"
+        await js.save_snapshot(session, changed, now=T0 - timedelta(days=days))
+    out = await js.prune(session, 90, now=T0)
+    assert out == {"messages": 1, "events": 1, "snapshots": 1}
+    _, base = await js.latest_snapshot(session, G, at_or_before=T0 - timedelta(days=90))
+    assert base["roles"]["2"]["name"] == "v1"  # the newest old one stays as the baseline
+
+
+async def test_first_week_baseline_is_the_oldest_snapshot(session):
+    snap = ss.take(guild())
+    await js.save_snapshot(session, snap, now=T0 - timedelta(days=3))
+    changed = copy.deepcopy(snap)
+    changed["roles"]["2"]["name"] = "Members"
+    await js.save_snapshot(session, changed, now=T0 - timedelta(days=1))
+    since = T0 - timedelta(days=7)
+    assert await js.latest_snapshot(session, G, at_or_before=since) is None
+    _, first = await js.oldest_snapshot_since(session, G, since)
+    assert first["roles"]["2"]["name"] == "Member"
