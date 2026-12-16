@@ -124,7 +124,9 @@ def test_compile_on_an_empty_server_creates_everything_in_order():
     assert out.actions[5]["private_to_roles"] == ["Staff"]
     assert out.actions[4]["deny"] == ["send_messages"] and out.actions[4]["target"] == "@everyone"
     assert out.notes == [
-        "new roles are added near the bottom of the role list; drag them if order matters"
+        "#staff-chat is private like its category Staff room",
+        "#staff-voice is private like its category Staff room",
+        "new roles are added near the bottom of the role list; drag them if order matters",
     ]
 
 

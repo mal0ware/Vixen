@@ -587,6 +587,8 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
         hidden = list(ch.hidden_from)
         if cat is not None and not private and cat.private:
             private, roles_ = True, list(cat.private_to)  # the category's privacy, made explicit
+            if not ch.private:
+                notes.append(f"#{ch.name} is private like its category {cat.name}")
         if lacks_view and not private:
             private = True  # the source hides channels from @everyone server-wide
         wanted_deny = list(ch.deny_everyone)
@@ -766,6 +768,10 @@ def export(snap: dict) -> str:
             if kind == "role" and rid != everyone_id and "read_messages" in pair["allow"]:
                 role = snap["roles"].get(rid)
                 if role and not role["managed"]:
+                    if set(pair["deny"]) - {"read_messages"}:
+                        # It may see the channel but not do everything there; a blueprint
+                        # can't say that, so the copy leaves it out of who can see it.
+                        continue
                     out.append(role["name"])
         return sorted(out)
 
@@ -813,8 +819,8 @@ def export(snap: dict) -> str:
                 if deny:
                     c["_lock"] = True
                     left_out.append(
-                        f"#{c['name']}: {who} deny {', '.join(sorted(deny))} "
-                        "(can't be copied, so the copy is made private)"
+                        f"#{c['name']}: {who} deny {', '.join(sorted(deny))} can't be copied, "
+                        f"so the copy is private and {who} is left out of who can see it"
                     )
         return sorted(set(out))
 

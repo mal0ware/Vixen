@@ -678,6 +678,14 @@ def with_view(o, view: bool):
     return o
 
 
+def keep_me_seeing(ow: dict, g) -> dict:
+    """Vixen keeps View on what it creates, so its later steps on it can run."""
+    me = getattr(g, "me", None)
+    if me is not None:
+        ow[me] = with_view(ow.get(me), True)
+    return ow
+
+
 def strip_copied_allows(ow: dict) -> dict:
     """For own_permissions: keep every deny copied from the category, drop every allow,
     so the channel is never more open than the category or the plan."""
@@ -1888,7 +1896,7 @@ class ClaudeBridge(commands.Cog):
     async def op_create_text_channel(self, g, a):
         cat = self.pinned_category(g, a)
         ow = (
-            strip_copied_allows(self.category_overwrites(cat, g))
+            keep_me_seeing(strip_copied_allows(self.category_overwrites(cat, g)), g)
             if a.get("own_permissions")
             else self.category_overwrites(cat, g)
         )
@@ -1915,7 +1923,7 @@ class ClaudeBridge(commands.Cog):
     async def op_create_voice_channel(self, g, a):
         cat = self.pinned_category(g, a)
         ow = (
-            strip_copied_allows(self.category_overwrites(cat, g))
+            keep_me_seeing(strip_copied_allows(self.category_overwrites(cat, g)), g)
             if a.get("own_permissions")
             else self.category_overwrites(cat, g)
         )
