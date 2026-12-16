@@ -60,7 +60,7 @@ def test_a_role_denied_a_permission_is_not_given_it_back():
         {
             "op": "set_channel_permissions",
             "channel": "quiet",
-            "ref_step": 2,
+            "ref_step": 1,
             "target": "Verified",
             "deny": ["send_messages"],
         }
