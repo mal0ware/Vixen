@@ -29,11 +29,11 @@ The result message has an Undo button. Undo shows its own plan and needs its own
 - Ownership transfer, bans, kicks, server settings, webhooks, adding bots.
 - Emoji, invisible or direction-changing characters, a value of the wrong type, or anything too long to show in full.
 
-`claude off` (or `!claude off`) stops everything at once: calls in progress, plans already shown, and any undo. `claude on` turns it back on, and the switch survives a restart.
+`claude off` (or `!claude off`) stops everything at once: calls in progress, plans already shown, and any undo. `claude on` turns it back on, and the switch survives a restart. Posts already scheduled keep going out while it's off; cancel them with `/schedule cancel` or with Undo.
 
 ## Blueprints
 
-A blueprint is a server layout in YAML. Send `!blueprint` with a `.yaml` file attached (or a ```yaml block```) to get a dry-run plan for that server. For a blueprint, Vixen only adds what's missing; it never edits or deletes. `!blueprint export` DMs you the current layout as a file. To copy a server, export it, check the file, then `!blueprint` it into the other server.
+A blueprint is a server layout in YAML. Send `!blueprint` with a `.yaml` file attached (or a ```yaml block```) to get a dry-run plan for that server. For a blueprint, Vixen only adds what's missing; it never edits or deletes. Powers a plan can't grant are left out of roles, and names with emoji are skipped; the plan's Notes list each one. `!blueprint export` (or `!blueprint export <server name>`) DMs you the layout as a file. Its first lines list anything a blueprint can't hold yet, such as permissions set for one member, or announcement and forum channels. To copy a server, export it, check the file, then `!blueprint` it into the other server.
 
 ```yaml
 name: Study group
@@ -41,7 +41,8 @@ roles:
   - {name: Tutors, color: "#3FB950", hoist: true}
 categories:
   - name: Tutoring
-    private_to: [Tutors]
+    private_to: [Tutors]        # hidden from everyone but Tutors
+    hidden_from: [Newbies]      # or hide it from just these roles
     channels:
       - {name: tutor-chat}
       - {name: notices, read_only: true}
