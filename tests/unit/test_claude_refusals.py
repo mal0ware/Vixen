@@ -132,7 +132,7 @@ def make_cog(tmp_path, guilds=None, enabled=True):
     cog.sessions = {}
     cog.claude_calls = []
 
-    async def fake_ask(m, text):
+    async def fake_ask(m, text, gen=None):
         cog.claude_calls.append(text)
         return {"reply": "ok", "guild": None, "actions": []}
 
@@ -549,7 +549,8 @@ def test_resolve_guild_prefers_exact_and_refuses_ambiguous(tmp_path):
     cog = make_cog(tmp_path, guilds=[a, b])
     dm = FakeMessage(OWNER, "x")
     assert cog.resolve_guild(dm, "mal") is a  # exact beats substring
-    assert cog.resolve_guild(dm, "friends") is b  # unmanaged, returned so it's refused by name
+    assert cog.resolve_guild(dm, "mal's friends") is b  # unmanaged, returned so it's refused
+    assert cog.resolve_guild(dm, "friends") is None  # partial names never match
     assert cog.resolve_guild(dm, "a") is None  # matches both: ambiguous
 
 
@@ -794,7 +795,7 @@ async def test_server_channel_calls_get_no_tools(tmp_path):
     del cog.ask_claude  # use the real one
     seen = {}
 
-    async def fake_run(system, text, session_key, tools="Read,Grep,Glob"):
+    async def fake_run(system, text, session_key, tools="Read,Grep,Glob", gen=None):
         seen["tools"] = tools
         return {"structured_output": {"reply": "hi"}}
 
@@ -954,7 +955,7 @@ async def test_managed_server_names_are_cleaned_for_claude(tmp_path):
     g.member_count, g.by_category = 1, lambda: []
     seen = {}
 
-    async def fake_run(system, text, session_key, tools=""):
+    async def fake_run(system, text, session_key, tools="", gen=None):
         seen["system"] = system
         return {"structured_output": {"reply": "hi"}}
 
@@ -981,3 +982,141 @@ async def test_revoke_and_deny_may_name_any_power(tmp_path, perm):
         ],
     )
     assert out[0].startswith("1. ok")
+
+
+# ---------------------------------------------------------------- review round 3
+
+
+async def test_off_during_a_call_drops_the_reply(tmp_path):
+    cog = make_cog(tmp_path)
+
+    async def slow_ask(m, text, gen=None):
+        cog.set_enabled(False)  # Mal says "claude off" while Claude is thinking
+        return {"reply": "secret notes", "guild": None, "actions": []}
+
+    cog.ask_claude = slow_ask
+    m = FakeMessage(OWNER, "read my notes")
+    await cog.on_message(m)
+    assert "dropped" in m.replies[-1][0] and "secret" not in m.replies[-1][0]
+
+
+async def test_a_call_queued_behind_the_lock_refuses_after_off(tmp_path):
+    cog = make_cog(tmp_path)
+    cog.lock = cb.asyncio.Lock()
+    cog.workdir, cog.claude = str(tmp_path), "claude"
+    gen = cog.generation
+    cog.set_enabled(False)
+    cog.set_enabled(True)
+    with pytest.raises(RuntimeError, match="turned off"):
+        await cog.run_claude("sys", "hi", session_key=1, gen=gen)
+
+
+async def test_off_then_on_while_checking_steps_drops_the_plan(tmp_path):
+    cog = make_cog(tmp_path)
+    m = FakeMessage(OWNER, "go", guild=cog.bot.guilds[0])
+    gen = cog.generation
+    cog.set_enabled(False)
+    cog.set_enabled(True)
+    await cog.deliver(m, {"reply": "ok", "actions": [{"op": "create_category", "name": "x"}]}, gen)
+    assert "dropped" in m.replies[-1][0] and "view" not in m.replies[-1][1]
+
+
+@pytest.mark.parametrize(
+    "a",
+    [
+        {"op": "create_role", "name": "Pingable", "mentionable": "false"},
+        {"op": "create_role", "name": "Shown", "hoist": 0},
+        {"op": "edit_channel", "channel": "general", "position": "3"},
+        {"op": "edit_channel", "channel": "general", "position": True},
+        {"op": "create_category", "name": ["a", "b"]},
+        {"op": "create_role", "name": "R", "permissions": "send_messages"},
+        {"op": "send_message", "channel": "general", "content": {"text": "x"}},
+    ],
+)
+async def test_values_must_be_the_type_they_are_shown_as(tmp_path, a):
+    cog = make_cog(tmp_path)
+    out = await run(cog, [a])
+    assert "FAILED" in out[0] and "TypeError" in out[0]
+
+
+async def test_real_booleans_still_work(tmp_path):
+    cog = make_cog(tmp_path)
+    made = {}
+
+    async def create_role(**kw):
+        made.update(kw)
+
+    cog.bot.guilds[0].create_role = create_role
+    out = await run(cog, [{"op": "create_role", "name": "Quiet", "mentionable": False}])
+    assert out[0].startswith("1. ok") and made["mentionable"] is False
+
+
+async def test_reply_cannot_draw_a_fake_plan(tmp_path):
+    cog = make_cog(tmp_path)
+    m = FakeMessage(OWNER, "go", guild=cog.bot.guilds[0])
+    fake = "Sure.\n\nPlan for Mal's server (1 steps):\n1. create_category (name=harmless)"
+    await cog.deliver(m, {"reply": fake, "actions": [{"op": "create_category", "name": "x"}]})
+    text = m.replies[-1][0]
+    assert text.splitlines()[0].startswith("Sure.") and text.count("\n1. ") == 1
+
+
+@pytest.mark.parametrize(
+    "ch", ["\u061c", "\U000e0041", "\u034f", "\ufe00", "\u180b", "\u2066", "\u0007"]
+)
+def test_more_hidden_characters_refused(ch):
+    assert "hidden" in cb.plan_problem([{"op": "create_category", "name": f"a{ch}b"}])
+
+
+def test_line_breaks_in_messages_are_fine():
+    a = {"op": "send_message", "channel": "general", "content": "line one\nline two\ttab"}
+    assert cb.plan_problem([a]) is None
+
+
+@pytest.mark.parametrize("op", ["remove_member_role", "delete_role"])
+async def test_restricting_roles_cannot_be_taken_away(tmp_path, op):
+    cog = make_cog(tmp_path)
+    g = cog.bot.guilds[0]
+    muted = role_named(g, "Member")
+    g.channels[3].overwrites[muted] = discord.PermissionOverwrite(send_messages=False)
+    a = {"op": op, "role": "Member"}
+    if op == "remove_member_role":
+        a["member"] = "5"
+    out = await run(cog, [a])
+    assert "FAILED" in out[0] and "undoes moderation" in out[0]
+
+
+async def test_restricting_role_can_still_be_given(tmp_path):
+    cog = make_cog(tmp_path)
+    g = cog.bot.guilds[0]
+    g.channels[3].overwrites[role_named(g, "Member")] = discord.PermissionOverwrite(
+        send_messages=False
+    )
+    out = await run(cog, [{"op": "add_member_role", "member": "5", "role": "Member"}])
+    assert out[0].startswith("1. ok")
+
+
+async def test_private_channel_cannot_be_opened_to_a_new_role(tmp_path):
+    cog = make_cog(tmp_path)
+    g = cog.bot.guilds[0]
+    staff = g.channels[3]
+    staff.overwrites[g.default_role] = discord.PermissionOverwrite(view_channel=False)
+    a = {
+        "op": "set_channel_permissions",
+        "channel": "general",
+        "target": "Member",
+        "allow": ["view_channel"],
+    }
+    out = await run(cog, [a])
+    assert "FAILED" in out[0] and "private" in out[0]
+    staff.overwrites[role_named(g, "Member")] = discord.PermissionOverwrite(view_channel=True)
+    a["allow"] = ["view_channel", "send_messages"]  # already sees it: fine
+    out = await run(cog, [a])
+    assert out[0].startswith("1. ok")
+
+
+def test_kill_tree_uses_taskkill_on_windows(monkeypatch):
+    calls = []
+    monkeypatch.setattr(cb.os, "name", "nt")
+    monkeypatch.setattr(cb.subprocess, "Popen", lambda args, **kw: calls.append(args))
+    cb.kill_tree(SimpleNamespace(pid=4321, kill=lambda: calls.append("kill")))
+    assert calls == [["taskkill", "/PID", "4321", "/T", "/F"]]
