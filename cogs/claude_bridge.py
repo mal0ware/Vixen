@@ -1297,11 +1297,18 @@ class ClaudeBridge(commands.Cog):
                 if line.startswith(("# Left out:", "# Not covered", "# Warning", "# Note"))
             ] + notes
             if not actions:
-                await m.reply(
-                    f"{reply[:1900]}\n\nNothing to add: the server already has it all.",
-                    mention_author=False,
-                    allowed_mentions=none,
+                plain = all(n.endswith("left as it is") and "PUBLIC" not in n for n in notes)
+                head = (
+                    "Nothing to add: the server already has it all."
+                    if plain
+                    else "Nothing to create, but read the notes: some things differ."
                 )
+                shown = "\n".join(
+                    "- " + discord.utils.escape_markdown(clean(n, None)) for n in notes
+                )
+                body = f"{reply[:600]}\n\n{head}" + (f"\n\nNotes:\n{shown}" if notes else "")
+                for part in split_plan(wrap_long(body, 1900), 1900) or [body[:1900]]:
+                    await m.reply(part, mention_author=False, allowed_mentions=none)
                 return
         if not actions:
             await m.reply(reply[:1990], mention_author=False, allowed_mentions=none)

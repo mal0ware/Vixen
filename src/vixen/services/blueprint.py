@@ -480,8 +480,16 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
             missing = sorted({alias.get(n, n) for n in r.permissions} - set(have["perms"]))
             if missing:
                 notes.append(f"@{r.name} exists without {', '.join(missing)}; left as it is")
+            extra = sorted(set(have["perms"]) - {alias.get(n, n) for n in r.permissions})
+            if extra:
+                notes.append(
+                    f"@{r.name} exists with more than the blueprint gives "
+                    f"({', '.join(extra)}); left as it is, change it by hand if that's wrong"
+                )
 
     def check_roles(names: list[str], where: str) -> list[str]:
+        if any(n.strip().lower() in ("@everyone", "everyone") for n in names):
+            raise BlueprintError(f"{where}: @everyone isn't a role you can list here")
         odd = [n for n in names if odd_name(n)]
         if odd:
             notes.append(
@@ -599,6 +607,31 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
                 }
             )
 
+    def existing_role_notes(label: str, have: dict, role_deny: dict, everyone_deny: set) -> None:
+        """Role-level differences on something that already exists: a role deny the blueprint
+        wants that isn't there, or a role allow that undoes an @everyone deny it wants."""
+        ows = have.get("overwrites", {})
+        for role, perms in role_deny.items():
+            rid = role_ids.get(role.lower())
+            got = set(ows.get(f"role:{rid}", {}).get("deny", [])) if rid else set()
+            missing = sorted(set(perms) - got)
+            if missing:
+                notes.append(
+                    f"{label} already exists without @{role} deny {', '.join(missing)} that "
+                    "the blueprint wants; change it by hand"
+                )
+        for key, pair in ows.items():
+            kind, _, rid = key.partition(":")
+            if kind != "role" or rid == everyone:
+                continue
+            undo = sorted(set(pair.get("allow", [])) & set(everyone_deny))
+            if undo:
+                name = snap["roles"].get(rid, {}).get("name", rid)
+                notes.append(
+                    f"{label} already exists and lets @{name} {', '.join(undo)}, which the "
+                    "blueprint denies to @everyone; change it by hand if that's wrong"
+                )
+
     def visibility_notes(
         label: str, have: dict, private: bool, to: list[str], hidden_from: list[str]
     ) -> None:
@@ -700,6 +733,7 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
                     f"#{ch.name} already exists without @everyone deny {', '.join(lacking)} "
                     "that the blueprint wants; change it by hand"
                 )
+            existing_role_notes(f"#{ch.name}", have, role_deny, want)
             if len(notes) == before:
                 notes.append(f"#{ch.name} already exists; left as it is")
             return
@@ -767,6 +801,7 @@ def compile_plan(bp: Blueprint, snap: dict, grantable=None, gated: bool = False)
                 f"category {c.name}", have, c.private, list(c.private_to), list(c.hidden_from)
             )
             ev = have.get("overwrites", {}).get(f"role:{everyone}", {}).get("deny", [])
+            existing_role_notes(f"category {c.name}", have, c.deny_roles, set(c.deny_everyone))
             lacking = sorted(n for n in c.deny_everyone if n not in ev)
             if lacking:
                 notes.append(
