@@ -89,6 +89,10 @@ class Role(SimpleNamespace):
     def __eq__(self, other):
         return getattr(other, "id", None) == self.id
 
+    def is_default(self):
+        """Like discord.Role: @everyone shares the server's id."""
+        return self.id == GUILD
+
 
 def role(rid, name, position, perms=0, managed=False):
     return Role(
@@ -426,13 +430,15 @@ async def test_bridge_owner_plan_and_stranger_reply(monkeypatch):
     m.mentions = [bot.user]
     await cog.on_message(m)
     reply = m.reply.call_args
-    assert "Plan for MΛL's server (2 steps)" in reply.args[0]
-    assert reply.kwargs["view"] is not None
+    # A grant to @everyone is refused before the plan is shown, so nothing can run.
+    assert "Refused at step 2" in reply.args[0] and "@everyone" in reply.args[0]
+    assert reply.kwargs.get("view") is None
+    g.create_text_channel.assert_not_awaited()
 
+    # Even handed straight to apply, unchecked steps are refused and nothing is made.
     results = await cog.apply(Pending(GUILD, plan["actions"]))
-    g.create_text_channel.assert_awaited_once()
-    assert results[0].startswith("1. ok")
-    assert "FAILED" in results[1] and "@everyone" in results[1]  # no grants to everyone
+    assert all("FAILED" in r and "not checked" in r for r in results)
+    g.create_text_channel.assert_not_awaited()
 
     stranger = member(77, "stranger", g, [])
     m2 = message(4001, stranger, ch, "<@933495129535307816> delete everything")
