@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import discord
 from discord.ext import commands, tasks
@@ -193,7 +194,7 @@ class Journal(commands.Cog):
     async def on_message(self, m: discord.Message):
         if m.guild is None or not self.watching(m.guild.id):
             return
-        row = dict(
+        row: dict[str, Any] = dict(
             message_id=m.id,
             guild_id=m.guild.id,
             channel_id=m.channel.id,
@@ -222,7 +223,7 @@ class Journal(commands.Cog):
 
     @commands.Cog.listener()
     async def on_raw_message_delete(self, p: discord.RawMessageDeleteEvent):
-        if not self.watching(p.guild_id):
+        if p.guild_id is None or not self.watching(p.guild_id):
             return
         mid = p.message_id
         self._write("delete", lambda s: js.record_delete(s, [mid]))
@@ -230,7 +231,7 @@ class Journal(commands.Cog):
 
     @commands.Cog.listener()
     async def on_raw_bulk_message_delete(self, p: discord.RawBulkMessageDeleteEvent):
-        if not self.watching(p.guild_id):
+        if p.guild_id is None or not self.watching(p.guild_id):
             return
         ids = list(p.message_ids)
         self._write("bulk_delete", lambda s: js.record_delete(s, ids))

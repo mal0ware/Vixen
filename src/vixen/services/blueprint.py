@@ -185,6 +185,13 @@ def _str(v: Any, where: str, limit: int = MAX_NAME, required: bool = True) -> st
     return v.strip()
 
 
+def _name(v: Any, where: str) -> str:
+    """A required name: _str with required=True never returns None."""
+    s = _str(v, where)
+    assert s is not None
+    return s
+
+
 def _bool(v: Any, where: str) -> bool:
     if not isinstance(v, bool):
         raise BlueprintError(f"{where}: must be true or false")
@@ -219,7 +226,7 @@ def _channel(d: Any, where: str) -> Channel:
     if kind not in ("text", "voice"):
         raise BlueprintError(f"{where}: type must be text or voice")
     ch = Channel(
-        name=_str(d.get("name"), f"{where}.name"),
+        name=_name(d.get("name"), f"{where}.name"),
         type=kind,
         topic=_str(d.get("topic"), f"{where}.topic", MAX_TOPIC, required=False),
         read_only=_bool(d.get("read_only", False), f"{where}.read_only"),
@@ -253,7 +260,7 @@ def parse(text: str) -> Blueprint:
     except yaml.YAMLError as e:
         raise BlueprintError(f"not valid YAML: {e}") from None
     d = _keys(data, TOP_KEYS, "blueprint")
-    bp = Blueprint(name=_str(d.get("name"), "name"))
+    bp = Blueprint(name=_name(d.get("name"), "name"))
     bp.everyone_lacks = [
         canonical(n, "everyone_lacks") for n in _names(d.get("everyone_lacks"), "everyone_lacks")
     ]
@@ -262,7 +269,7 @@ def parse(text: str) -> Blueprint:
         r = _keys(r, ROLE_KEYS, w)
         bp.roles.append(
             Role(
-                name=_str(r.get("name"), f"{w}.name"),
+                name=_name(r.get("name"), f"{w}.name"),
                 color=_str(r.get("color"), f"{w}.color", 7, required=False),
                 hoist=_bool(r.get("hoist", False), f"{w}.hoist"),
                 mentionable=_bool(r.get("mentionable", False), f"{w}.mentionable"),
@@ -277,7 +284,7 @@ def parse(text: str) -> Blueprint:
         c = _keys(c, CATEGORY_KEYS, w)
         bp.categories.append(
             Category(
-                name=_str(c.get("name"), f"{w}.name"),
+                name=_name(c.get("name"), f"{w}.name"),
                 private_to=_names(c.get("private_to"), f"{w}.private_to"),
                 private=_bool(c.get("private", False), f"{w}.private") or bool(c.get("private_to")),
                 hidden_from=_names(c.get("hidden_from"), f"{w}.hidden_from"),
@@ -549,8 +556,8 @@ def compile_plan(
         )
     holders: dict[str, list[str]] = {}
     for r in bp.roles:
-        have = {"read_messages" if n == "view_channel" else n for n in r.permissions}
-        mine = [p for p in lacks_now if p in have]
+        role_perms = {"read_messages" if n == "view_channel" else n for n in r.permissions}
+        mine = [p for p in lacks_now if p in role_perms]
         if grantable is not None:
             kept = [p for p in mine if grantable(p)]
             if len(kept) < len(mine):
@@ -576,8 +583,8 @@ def compile_plan(
         )
 
     def role_deny_steps(name: str, ref: int, denies: dict[str, list[str]]) -> None:
-        for role, perms in denies.items():
-            (role,) = check_roles([role], f"{name} deny_roles") or (None,)
+        for wanted, perms in denies.items():
+            (role,) = check_roles([wanted], f"{name} deny_roles") or (None,)
             if role is None or not perms:
                 continue
             actions.append(
@@ -941,9 +948,9 @@ def compile_plan(
             "take those permissions off @everyone in this server's Settings, then run the copy "
             "again.",
         )
-        for (role, perms), places in held.items():
+        for (role, held_perms), places in held.items():
             notes.append(
-                f"@{role} isn't given back {', '.join(perms)} in {len(places)} place(s) "
+                f"@{role} isn't given back {', '.join(held_perms)} in {len(places)} place(s) "
                 f"({', '.join(places[:8])}{'...' if len(places) > 8 else ''}): stricter for them"
             )
     actions = merge_overwrite_steps(actions)
@@ -1140,7 +1147,7 @@ def export(snap: dict) -> str:
     for cid, c in by_pos:
         if c["type"] != "category":
             continue
-        d: dict = {"name": c["name"]}
+        d = {"name": c["name"]}
         h = hidden_from(c)
         if _hidden(snap, c) or c["_lock"]:
             d["private"] = True
@@ -1166,7 +1173,7 @@ def export(snap: dict) -> str:
 
     def trim(items: list[dict], key, what: str, limit: int | None = None) -> list[dict]:
         seen: set = set()
-        kept = []
+        kept: list[dict] = []
         for d in items:
             k = key(d)
             if k in seen:
@@ -1226,4 +1233,4 @@ def export(snap: dict) -> str:
     text = head + body
     if len(text.encode("utf-8")) > MAX_BYTES:
         text = f"# Warning: larger than {MAX_BYTES} bytes; split it before applying.\n" + text
-    return text
+    return str(text)

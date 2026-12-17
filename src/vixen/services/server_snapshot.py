@@ -69,7 +69,7 @@ def _label(snap: Snapshot, key: str) -> str:
     """'role:123' -> '@Name', 'member:5' -> 'member 5', in that snapshot's words."""
     kind, _, sid = key.partition(":")
     if kind == "role" and sid in snap["roles"]:
-        return "@" + snap["roles"][sid]["name"]
+        return "@" + str(snap["roles"][sid]["name"])
     return f"{kind} {sid}"
 
 
@@ -111,7 +111,7 @@ def diff(old: Snapshot, new: Snapshot) -> list[str]:
     def cat_name(snap: Snapshot, cid: str | None) -> str:
         if cid is None:
             return "no category"
-        return snap["channels"].get(cid, {}).get("name", cid)
+        return str(snap["channels"].get(cid, {}).get("name", cid))
 
     for cid in n_ch.keys() - o_ch.keys():
         c = n_ch[cid]

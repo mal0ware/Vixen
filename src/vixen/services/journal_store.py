@@ -177,7 +177,7 @@ async def forget_old_text(s: AsyncSession, keep_days: int, now: datetime | None 
         .values(content=None)
     )
     await s.flush()
-    return int(res.rowcount or 0)
+    return int(getattr(res, "rowcount", 0) or 0)
 
 
 async def prune(s: AsyncSession, retain_days: int, now: datetime | None = None) -> dict[str, int]:
@@ -200,7 +200,7 @@ async def prune(s: AsyncSession, retain_days: int, now: datetime | None = None) 
     snaps = await s.execute(q)
     await s.flush()
     return {
-        "messages": int(m.rowcount or 0),
-        "events": int(e.rowcount or 0),
-        "snapshots": int(snaps.rowcount or 0),
+        "messages": int(getattr(m, "rowcount", 0) or 0),
+        "events": int(getattr(e, "rowcount", 0) or 0),
+        "snapshots": int(getattr(snaps, "rowcount", 0) or 0),
     }

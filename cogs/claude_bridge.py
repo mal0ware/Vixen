@@ -65,6 +65,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import discord
 from discord.ext import commands
@@ -706,7 +707,7 @@ def strip_copied_view(ow: dict) -> dict:
     for target, o in ow.items():
         o = discord.PermissionOverwrite(**dict(o))
         if o.view_channel is True:
-            o.view_channel = None
+            o.update(view_channel=None)
         out[target] = o
     return out
 
@@ -815,7 +816,8 @@ def clean(text, limit: int | None = 200) -> str:
     """
     text = HIDDEN.sub("", " ".join(str(text).split()))
     text = text.replace("<", "(").replace(">", ")")
-    return text if limit is None else text[:limit]
+    out: str = text if limit is None else text[:limit]
+    return out
 
 
 def guild_snapshot(g: discord.Guild) -> str:
@@ -957,7 +959,7 @@ SWITCH = re.compile(r"^!?claude\s+(off|on)\b", re.IGNORECASE)
 class ClaudeBridge(commands.Cog):
     generation = 0  # bumped on every "off"; plans shown before it can't run
     undo_seq = 0
-    proc = None
+    proc: asyncio.subprocess.Process | None = None
 
     def __init__(self, bot: commands.Bot):
         s = get_settings()
@@ -974,7 +976,7 @@ class ClaudeBridge(commands.Cog):
             self.local_chat = LocalChat(ChatConfig(model=s.local_chat_model, url=s.ollama_url))
         self.sessions: dict[int, str] = {}  # DM/channel id -> Claude session id
         self.lock = asyncio.Lock()
-        self.proc: asyncio.subprocess.Process | None = None
+        self.proc = None
         self.undo: dict[int, tuple[int, float, list[dict], int]] = {}
         self.undo_seq = 0
 
@@ -1149,7 +1151,7 @@ class ClaudeBridge(commands.Cog):
         Read-only. Every line is cleaned like the rest of the snapshot, since it
         quotes names members wrote.
         """
-        journal = self.bot.get_cog("Journal") if hasattr(self.bot, "get_cog") else None
+        journal: Any = self.bot.get_cog("Journal") if hasattr(self.bot, "get_cog") else None
         if journal is None:
             return ""
         parts = []
@@ -1600,15 +1602,16 @@ class ClaudeBridge(commands.Cog):
         if op in ("create_text_channel", "create_voice_channel", "create_category") and a.get(
             "private_to_roles"
         ):
-            ids["private_to_roles"] = []
+            seen_roles: list = []
+            ids["private_to_roles"] = seen_roles
             for name in a["private_to_roles"]:
                 new = later("role", name)
                 if new:
-                    ids["private_to_roles"].append(new)
+                    seen_roles.append(new)
                     continue
                 pr = self.role(g, name)
                 check_overwrite_target(pr, top)
-                ids["private_to_roles"].append(pr.id)
+                seen_roles.append(pr.id)
         if op == "schedule_post":
             kind = getattr(getattr(c, "type", None), "name", "text")
             if kind not in ("text", "news"):
@@ -1777,7 +1780,7 @@ class ClaudeBridge(commands.Cog):
         """Objects created by the current applies, by ID (discord.py's create_role doesn't
         put the role in the cache until the gateway event arrives)."""
         if not hasattr(self, "_made"):
-            self._made = {}
+            self._made: dict = {}
         return self._made
 
     def get_role(self, g, rid):
@@ -1840,7 +1843,7 @@ class ClaudeBridge(commands.Cog):
                     inverses = []
                 break
             try:
-                op = a.get("op")
+                op = str(a.get("op"))
                 undo_step = op in UNDO_OPS and a.get("_undo") is True and p.is_undo
                 if op not in ACTIONS and not undo_step:
                     raise PermissionError(f"{op} is not an op Vixen runs")
@@ -2506,7 +2509,7 @@ class ClaudeBridge(commands.Cog):
         if not self.enabled:
             await ctx.reply("The Claude bridge is off.", allowed_mentions=none)
             return
-        text, server = None, None
+        text, server = "", None
         att = next(
             (a for a in ctx.message.attachments if a.filename.lower().endswith((".yaml", ".yml"))),
             None,
