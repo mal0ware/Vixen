@@ -49,6 +49,21 @@ class InvalidAmountError(EconomyError):
     """Caller passed a non-positive or otherwise invalid amount."""
 
 
+class BalanceOverflowError(EconomyError):
+    """A credit would push cash past what the INTEGER column can hold."""
+
+    def __init__(self, *, have: int, delta: int):
+        self.have = have
+        self.delta = delta
+        super().__init__(f"balance overflow: have {have}, delta {delta}, cap {MAX_CASH}")
+
+
+# `users.cash` and `transactions.delta` are Postgres INTEGER (int4). A write
+# past this would fail in the database with a raw DataError instead of a
+# domain error the cogs can render.
+MAX_CASH = 2**31 - 1
+
+
 # --------------------------------------------------------------------------- #
 # User lifecycle
 # --------------------------------------------------------------------------- #
@@ -68,6 +83,21 @@ async def get_or_create_user(session: AsyncSession, discord_id: int) -> User:
         # transaction, so created_at / updated_at get populated and any
         # subsequent reads in this session see the row.
         await session.flush()
+    return user
+
+
+async def lock_user(session: AsyncSession, discord_id: int) -> User:
+    """Return the User row locked with SELECT ... FOR UPDATE, fresh from the DB.
+
+    Every read-check-write on a balance goes through this, so two commands
+    from the same user (or a thief and a victim) running at the same time
+    queue on the row instead of both reading the same stale balance and
+    both spending it. `populate_existing` makes the locked read overwrite
+    any copy already in the session's identity map.
+    """
+    await get_or_create_user(session, discord_id)
+    user = await session.get(User, discord_id, with_for_update=True, populate_existing=True)
+    assert user is not None  # just created or already present
     return user
 
 
@@ -96,14 +126,17 @@ async def change_cash(
         InvalidAmountError: delta is 0. Zero-delta calls are bugs (no-ops shouldn't
             create transaction rows).
         InsufficientFundsError: delta would push the user's cash below zero.
+        BalanceOverflowError: delta would push cash past MAX_CASH.
     """
     if delta == 0:
         raise InvalidAmountError("delta=0 is a bug — refusing to write a no-op transaction")
 
-    user = await get_or_create_user(session, discord_id)
+    user = await lock_user(session, discord_id)
     new_cash = user.cash + delta
     if new_cash < 0:
         raise InsufficientFundsError(have=user.cash, need=-delta)
+    if new_cash > MAX_CASH:
+        raise BalanceOverflowError(have=user.cash, delta=delta)
 
     user.cash = new_cash
     session.add(
@@ -120,3 +153,34 @@ async def change_cash(
     await leaderboard.sync_user(session, discord_id)
 
     return new_cash
+
+
+async def settle_wager(
+    session: AsyncSession,
+    discord_id: int,
+    *,
+    wager: int,
+    delta: int,
+    reason: str,
+) -> int:
+    """Settle one game round: the player must cover `wager`, then `delta` applies.
+
+    `delta` is the signed net result (-wager on a loss, a profit on a win,
+    0 on a push). The balance check runs on the locked row BEFORE any
+    outcome is applied, so a player can't win a bet they couldn't have
+    paid for had they lost. Returns the new balance.
+
+    Raises:
+        InvalidAmountError: wager <= 0.
+        InsufficientFundsError: cash < wager.
+        BalanceOverflowError: a win would push cash past MAX_CASH.
+    """
+    if wager <= 0:
+        raise InvalidAmountError(f"wager must be positive, got {wager}")
+
+    user = await lock_user(session, discord_id)
+    if user.cash < wager:
+        raise InsufficientFundsError(have=user.cash, need=wager)
+    if delta == 0:
+        return user.cash
+    return await change_cash(session, discord_id, delta, reason=reason)

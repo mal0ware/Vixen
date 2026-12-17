@@ -5,6 +5,9 @@ Updated 2026-12-15. The order follows `alexandria/research/2026-12-15 popular di
 ## Now (built, not yet running live)
 
 - Claude bridge for the owner only, with approve-before-acting plans (`cogs/claude_bridge.py`).
+  Since 2026-12-17: hardened refusals, before/after previews and undo, a read-only
+  journal with `!changes`, YAML blueprints, and scheduled posts, events and reminders
+  on approval. Guide: `docs/CLAUDE_BRIDGE.md`.
 - Colour-role picker with buttons and designed embeds (`cogs/roles.py`, `data/embeds/`).
 - Read-only history index and meaning search (`scripts/discord_index.py`, `scripts/discord_semantic.py`).
 

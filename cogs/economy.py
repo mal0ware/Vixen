@@ -18,9 +18,12 @@ from vixen.db import get_session
 from vixen.models import InventoryItem
 from vixen.services.cooldown import try_acquire
 from vixen.services.economy import (
+    MAX_CASH,
+    BalanceOverflowError,
     InsufficientFundsError,
     change_cash,
     get_or_create_user,
+    settle_wager,
 )
 
 
@@ -80,8 +83,12 @@ class EconomyCog(commands.Cog):
             return
 
         profit = random.randint(25, 125)
-        async with get_session() as session:
-            new_balance = await change_cash(session, ctx.author.id, profit, reason="work")
+        try:
+            async with get_session() as session:
+                new_balance = await change_cash(session, ctx.author.id, profit, reason="work")
+        except BalanceOverflowError:
+            await ctx.reply(f"Your wallet is at the **{MAX_CASH:,}** cash cap.", ephemeral=True)
+            return
         await ctx.reply(f"You earned **{profit:,}** cash. Balance: **{new_balance:,}**.")
 
     # ---------------------------------------------------------------- #
@@ -106,10 +113,21 @@ class EconomyCog(commands.Cog):
 
         try:
             async with get_session() as session:
-                new_balance = await change_cash(session, ctx.author.id, delta, reason=reason)
+                # settle_wager checks the player can cover the wager before
+                # the outcome applies: a win used to skip that check.
+                new_balance = await settle_wager(
+                    session, ctx.author.id, wager=wager, delta=delta, reason=reason
+                )
         except InsufficientFundsError as e:
             await ctx.reply(
                 f"You only have **{e.have:,}** cash — can't wager **{wager:,}**.",
+                ephemeral=True,
+            )
+            return
+        except BalanceOverflowError:
+            await ctx.reply(
+                f"That win would push you past the **{MAX_CASH:,}** cash cap. "
+                "Nothing changed; try a smaller wager.",
                 ephemeral=True,
             )
             return

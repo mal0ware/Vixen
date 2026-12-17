@@ -54,7 +54,9 @@ class LeaderboardCog(commands.Cog):
             # Try the bot's user cache first; fall back to mention syntax
             # which Discord renders client-side even for unseen users.
             user = self.bot.get_user(user_id)
-            display = user.display_name if user else f"<@{user_id}>"
+            # Escape names so a display name full of ** or ` can't break
+            # the list's formatting.
+            display = discord.utils.escape_markdown(user.display_name) if user else f"<@{user_id}>"
             lines.append(f"**{i}.** {display} — **{wealth:,}**")
 
         embed.description = "\n".join(lines)

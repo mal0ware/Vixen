@@ -23,5 +23,10 @@ def normalise_plan(data: Any) -> dict[str, Any]:
     return {
         "reply": str(plan.get("reply") or ""),
         "guild": str(plan["guild"]) if plan.get("guild") else None,
-        "actions": [x for x in actions if isinstance(x, dict)] if isinstance(actions, list) else [],
+        "blueprint": str(plan["blueprint"]) if plan.get("blueprint") else None,
+        # A step that isn't an object is kept as a bad op, so the whole plan is refused
+        # instead of quietly trimmed.
+        "actions": [x if isinstance(x, dict) else {"op": "(not a step)"} for x in actions]
+        if isinstance(actions, list)
+        else [],
     }

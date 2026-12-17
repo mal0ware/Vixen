@@ -90,7 +90,10 @@ if ($gpuq -and -not $NoGpuq) {
     $exe = $PyW
     $argList = @('-m', 'vixen')
 }
-$proc = Start-Process -FilePath $exe -ArgumentList $argList -WorkingDirectory $Root `
+# Windows PowerShell 5.1 joins -ArgumentList with spaces and no quotes, so a path
+# with a space in it (Github Stuff) arrives as two words. Quote those ourselves.
+$argLine = ($argList | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' '
+$proc = Start-Process -FilePath $exe -ArgumentList $argLine -WorkingDirectory $Root `
     -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru
 Set-Content -Path $PidFile -Value $proc.Id -Encoding ascii
 Write-Output "Vixen started (pid $($proc.Id)). Logs: $log"

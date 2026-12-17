@@ -32,6 +32,17 @@ from vixen.services.attendance import get_ucid, set_ucid
 
 log = get_logger(__name__)
 
+# Discord rejects button labels over 80 characters; role names go to 100.
+_MAX_BUTTON_LABEL = 80
+
+
+def button_label(role_name: str) -> str:
+    """'Check into <role>', shortened to fit Discord's button label limit."""
+    label = f"Check into {role_name}"
+    if len(label) <= _MAX_BUTTON_LABEL:
+        return label
+    return label[: _MAX_BUTTON_LABEL - 1] + "…"
+
 
 class _UCIDModal(Modal, title="Check into your meeting!"):
     """Asks the user for their UCID, persists it, and confirms attendance."""
@@ -88,7 +99,7 @@ class _AttendanceView(View):
         self.sig = sig
 
         button: Button[_AttendanceView] = Button(
-            label=f"Check into {sig.name}",
+            label=button_label(sig.name),
             style=discord.ButtonStyle.success,
             emoji="📜",
         )

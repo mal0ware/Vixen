@@ -50,7 +50,9 @@ class _PageModal(Modal):
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         raw = self.page_input.value.strip()
-        if not raw.isdigit():
+        # isdecimal, not isdigit: "²" is a digit to isdigit() but int()
+        # rejects it, which crashed the modal instead of replying.
+        if not raw.isdecimal():
             await interaction.response.send_message(
                 "Page must be a positive integer.", ephemeral=True
             )
@@ -131,6 +133,8 @@ class _LeaderboardView(View):
         self.ctx = ctx
         self.scores = scores
         self.page = 1
+        # Set by the cog after sending, so on_timeout can grey the buttons out.
+        self.message: discord.Message | None = None
 
         # Five buttons in the order they should appear in Discord.
         self.first = _NavButton(label="First", emoji="⏪", direction="first")
@@ -215,6 +219,14 @@ class _LeaderboardView(View):
         for child in self.children:
             child.disabled = True  # type: ignore[attr-defined]
             child.style = discord.ButtonStyle.gray  # type: ignore[attr-defined]
+        # Changing the buttons in memory does nothing on its own: without
+        # this edit they stayed clickable and failed with "This interaction
+        # failed" once the view stopped listening.
+        if self.message is not None:
+            try:
+                await self.message.edit(view=self)
+            except discord.HTTPException:
+                pass  # message deleted or token expired; nothing to update
 
 
 # --------------------------------------------------------------------------- #
@@ -237,7 +249,7 @@ class SnipeCog(commands.Cog):
             scores = await snipe.all_scores(session)
 
         view = _LeaderboardView(ctx, scores)
-        await ctx.reply(embed=view.generate_embed(), view=view, ephemeral=True)
+        view.message = await ctx.reply(embed=view.generate_embed(), view=view, ephemeral=True)
 
 
 async def setup(bot: commands.Bot) -> None:

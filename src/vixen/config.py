@@ -49,6 +49,16 @@ class Settings(BaseSettings):
     )
     claude_bridge: str = Field("on", description="on | off")
     claude_workdir: str = Field("", description="Folder the headless Claude call runs in")
+    # Remembers `claude off` across restarts. Empty means data/claude_bridge.json.
+    claude_state_file: str = Field("", description="Where the on/off switch is saved")
+
+    # --- Journal (cogs/journal.py): Architect phase 1, read-only ---
+    # Servers to record. Empty means the Claude-managed servers. Others are never recorded.
+    journal_guilds: str = Field("", description="Comma-separated server IDs to journal")
+    journal_keep_days: int = Field(30, description="Days message text is kept")
+    # Off by default: the reports use counts only, so message text isn't needed.
+    journal_keep_text: bool = Field(False, description="Store message text in the journal")
+    journal_retain_days: int = Field(90, description="Days message rows and events are kept")
 
     # --- Local chat for everyone else (services/local_chat.py). Off by default. ---
     local_chat: str = Field("off", description="on | off")

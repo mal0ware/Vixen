@@ -37,6 +37,8 @@ doesn't, and paste what you see to Claude.
 ## Smoke test (2 minutes)
 
 14. **Claude**: in #mal-vixen, type `@Vixen what channels are in this server?` Expect a short answer. Then try `@Vixen make a text channel called scratch in TECH`. Expect a plan with Approve and Cancel buttons. Press **Cancel**.
+14b. **Undo**: ask `@Vixen make a text channel called scratch`, press **Approve**, then **Undo** on the result and approve the undo plan. The channel should be gone. The full guide is `docs/CLAUDE_BRIDGE.md`.
+14c. **Journal**: in a DM to Vixen, send `!changes`. Expect a "What changed" report by DM. (Run `.venv\Scripts\python.exe -m alembic upgrade head` once first.)
 15. **Colours**: in #roles-and-access, press a colour button. Expect a private "Your name colour is now ..." reply, and your name changes colour. Press it again to remove it.
 16. **Ticket**: in #help-desk, press "Open a ticket", then "Close ticket" inside it. The transcript should appear in #mod-log.
 17. **Help**: `/help` should list everything under plain category names.
