@@ -35,6 +35,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from vixen.services import channel_summary as cs
+from vixen.services.channel_summary import ADULT_FROM, excerpt, minor_years, sexual
 
 CHUNK_BUDGET = 120_000  # characters of messages in one Claude call
 BATCH = 500  # messages per write to the cache
@@ -44,7 +45,6 @@ RETRY_WAIT = 30.0
 # in any form. Before ADULT_FROM, members' ages are treated as unknown: RECORD applies and
 # source quotes with sexual terms are left out. From then on adult content is recorded
 # plainly, still never anything involving a minor.
-ADULT_FROM = 2026
 RECORD = """Write what happened plainly, including private and painful moments (arguments,
 insults, relationships and breakups, drugs, self-harm, family trouble): don't soften them or
 leave them out, because Mal keeps this archive as a record. One rule always holds: many
@@ -515,40 +515,12 @@ def link_cites(text: str, pattern: str, known: set[str]) -> str:
     return re.sub(r"\[(" + pattern + r")\](?!\()", sub, text)
 
 
-# Source quotes are members' own words, verbatim. A quote with sexual terms is left out (its
-# link stays): the prompt alone can't promise what gets cited.
-_SEXUAL = re.compile(
-    r"\b(sex\w*|porn\w*|nudes?|naked|dick\w*|cocks?|penis\w*|puss(y|ies)|vagina\w*|boobs?|"
-    r"tits?|titties|cum\w*|horny|blowjobs?|handjobs?|jerk(ing|s|ed)? off|masturbat\w*|"
-    r"orgasm\w*|erect\w*|nsfw|onlyfans|rap(e|ed|ing)|thots?|kink\w*|fap\w*|hentai|"
-    r"milf|dildo\w*|anal|bdsm|genital\w*|virgin\w*|fetish\w*|goon(er|ers|ing)|"
-    r"molest\w*|pedo\w*|groom(ed|ing)|lewd\w*|slut\w*|whores?|smut\w*)\b",
-    re.I,
-)
-
-
-def sexual(text: str) -> bool:
-    return bool(_SEXUAL.search(text))
-
-
-def minor_years(when: datetime | None) -> bool:
-    """Before ADULT_FROM, or with no known date, treat ages as unknown and filter."""
-    return when is None or when.year < ADULT_FROM
-
-
-def excerpt(text: str, when: datetime | None = None) -> str:
-    if minor_years(when) and sexual(text):
-        return "(quote left out)"
-    q = cs.one_line(text)
-    return q if len(q) <= cs.EXCERPT_MAX else q[: cs.EXCERPT_MAX - 3].rstrip() + "..."
-
-
 def plural(n: int, word: str) -> str:
     return f"{n:,} {word}" + ("" if n == 1 else "s")
 
 
 def file_name(name: str, when: datetime | None = None) -> str:
-    if minor_years(when) and sexual(name.replace("_", " ").replace("-", " ")):
+    if minor_years(when) and sexual(name):
         return "(file name left out)"
     return cs.one_line(name).replace("`", "'")
 

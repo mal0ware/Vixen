@@ -431,3 +431,20 @@ async def test_cog_registers_a_valid_owner_command():
         assert all(1 <= len(o["description"]) <= 100 for o in payload["options"])
     finally:
         await bot.unload_extension("cogs.summary")
+
+
+def test_the_age_rule_covers_summary_notes_too():
+    old = datetime(2024, 5, 1, tzinfo=UTC)
+    new = datetime(2026, 5, 1, tzinfo=UTC)
+    lines = [
+        cs.Line(1, old, "Ann", "send nudes", "https://x/1"),
+        cs.Line(2, old, "Bob", "see you at 5", "https://x/2"),
+        cs.Line(3, new, "Cat", "NSFW joke", "https://x/3"),
+        cs.Line(4, old, "Dee", "[attachment: nsfw_meme.png]", "https://x/4"),
+    ]
+    note = cs.render("#g in S", old, new, "Body.", lines, read=4, made=new)
+    assert (
+        "nudes" not in note and "nsfw_meme" not in note and '"(quote left out)" https://x/1' in note
+    )
+    assert '"see you at 5"' in note and '"NSFW joke"' in note
+    assert "never describe, quote or cite sexual content" in cs.SYSTEM

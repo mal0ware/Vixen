@@ -43,7 +43,15 @@ Write a summary of 120 to 300 words: what was discussed, the main points and
 decisions, questions left open, and anything that needs Mal's attention. Cite the
 message numbers in square brackets after each claim, like [3] or [4][9]. Use only
 the messages given; if little happened, say so in a sentence or two. Describe what
-was said, not what anyone is like as a person. Plain prose, no emoji, no headings."""
+was said, not what anyone is like as a person. Plain prose, no emoji, no headings.
+One rule always holds: never describe, quote or cite sexual content involving anyone who
+is or may be under 18. For messages dated before 2026, treat every member's age as
+unknown, so that covers all sexual content. If that kind of talk happened, write at most
+one neutral line such as "there was crude sexual joking", with no details and no
+citation."""
+
+# From this year on, adult content is recorded plainly; before it, ages count as unknown.
+ADULT_FROM = 2026
 
 _SPAN = re.compile(r"^\s*(\d+)\s*(m|min|mins|h|hr|hrs|d|day|days|w|wk|week|weeks)\s*$", re.I)
 _UNITS = {"m": "minutes", "h": "hours", "d": "days", "w": "weeks"}
@@ -128,6 +136,34 @@ def prompt_for(place: str, start: datetime, end: datetime, lines: Sequence[Line]
     )
 
 
+# Source quotes are members' own words, verbatim. A quote with sexual terms is left out (its
+# link stays): the prompt alone can't promise what gets cited.
+_SEXUAL = re.compile(
+    r"\b(sex\w*|porn\w*|nudes?|naked|dick\w*|cocks?|penis\w*|puss(y|ies)|vagina\w*|boobs?|"
+    r"tits?|titties|cum\w*|horny|blowjobs?|handjobs?|jerk(ing|s|ed)? off|masturbat\w*|"
+    r"orgasm\w*|erect\w*|nsfw|onlyfans|rap(e|ed|ing)|thots?|kink\w*|fap\w*|hentai|"
+    r"milf|dildo\w*|anal|bdsm|genital\w*|virgin\w*|fetish\w*|goon(er|ers|ing)|"
+    r"molest\w*|pedo\w*|groom(ed|ing)|lewd\w*|slut\w*|whores?|smut\w*)\b",
+    re.I,
+)
+
+
+def sexual(text: str) -> bool:
+    return bool(_SEXUAL.search(text.replace("_", " ")))  # file names use underscores
+
+
+def minor_years(when: datetime | None) -> bool:
+    """Before ADULT_FROM, or with no known date, treat ages as unknown and filter."""
+    return when is None or when.year < ADULT_FROM
+
+
+def excerpt(text: str, when: datetime | None = None) -> str:
+    if minor_years(when) and sexual(text):
+        return "(quote left out)"
+    q = one_line(text)
+    return q if len(q) <= EXCERPT_MAX else q[: EXCERPT_MAX - 3].rstrip() + "..."
+
+
 def render(
     place: str,
     start: datetime,
@@ -152,9 +188,7 @@ def render(
         "",
     ]
     for x in lines:
-        quote = one_line(x.text)
-        if len(quote) > EXCERPT_MAX:
-            quote = quote[: EXCERPT_MAX - 3].rstrip() + "..."
+        quote = excerpt(x.text, x.when)
         out.append(f'{x.n}. {x.when:%Y-%m-%d %H:%M}, {one_line(x.author)}: "{quote}" {x.link}')
     return "\n".join(out) + "\n"
 
