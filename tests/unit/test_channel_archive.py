@@ -255,7 +255,9 @@ def test_save_archive_commits_only_its_folder_and_lists_it_once(repos):
     remote, work = repos
     (work / "notes.md").write_text("Mal's draft\n")  # unrelated, must stay uncommitted
     files = {"README.md": "# all\n", "2023.md": "# y\n", "2023-11.md": "# m\n"}
-    s = ca.save_archive(work, "example-general", files, "#general, whole history", "msg 1")
+    s = ca.save_archive(
+        work, "example-general", files, "#general, whole history", "Discord archive: 1"
+    )
     assert s.pushed and s.path == "sources/discord-summaries/example-general"
     shown = git(work, "show", "--name-only", "--format=", "HEAD").stdout.split()
     assert sorted(shown) == sorted(
@@ -264,12 +266,71 @@ def test_save_archive_commits_only_its_folder_and_lists_it_once(repos):
     )
     assert "notes.md" in git(work, "status", "--porcelain").stdout
     s2 = ca.save_archive(work, "example-general", {**files, "2023-12.md": "# d\n"},
-                         "#general, whole history (updated)", "msg 2")  # fmt: skip
+                         "#general, whole history (updated)", "Discord archive: 2")  # fmt: skip
     assert s2.pushed
     index = (work / "sources/discord-summaries/README.md").read_text(encoding="utf-8")
     assert index.count("(example-general/README.md)") == 1 and "(updated)" in index
     log = git(remote, "log", "--format=%s", "main").stdout.split("\n")
-    assert log[:2] == ["msg 2", "msg 1"]
+    assert log[:2] == ["Discord archive: 2", "Discord archive: 1"]
+
+
+FOLDER = "sources/discord-summaries/example-general"
+
+
+def edit(work, name, text, message="Second pass by hand"):
+    (work / FOLDER / name).write_text(text, encoding="utf-8")
+    git(work, "commit", "-am", message)
+
+
+def test_save_archive_never_overwrites_a_page_edited_since_it_wrote_it(repos):
+    """People add detail and corrections to the notes; a rerun must not wipe either."""
+    _, work = repos
+    files = {"README.md": "# all\n", "2023.md": "# y\n", "2023-11.md": "# m\n\nBob left.\n",
+             "2023-12.md": "# d\n"}  # fmt: skip
+    ca.save_archive(work, "example-general", files, "#general, 4 messages", "Discord archive: 1")
+    detail = "# m\n\nBob left.\n\n<!-- detail:start -->\n## In detail\n<!-- detail:end -->\n"
+    edit(work, "2023-11.md", detail)
+    edit(work, "README.md", "# all, rewritten\n")
+
+    newer = {name: text + "new\n" for name, text in files.items()}
+    for n in (2, 3):  # still kept once a later archive commit exists
+        s = ca.save_archive(
+            work, "example-general", newer, f"#general, {n} messages", f"Discord archive: {n}"
+        )
+        page = {p.name: p.read_text(encoding="utf-8") for p in (work / FOLDER).iterdir()}
+        assert page["2023-11.md"] == detail and page["README.md"] == "# all, rewritten\n"
+        assert page["2023.md"] == "# y\nnew\n" and page["2023-12.md"] == "# d\nnew\n"
+        assert "2023-11" in s.note and "README" in s.note and "2023-12" not in s.note
+    assert not s.commit  # the third run had nothing left to write
+    index = (work / "sources/discord-summaries/README.md").read_text(encoding="utf-8")
+    assert "4 messages" in index and "2 messages" not in index  # its front page was kept
+
+
+def test_save_archive_leaves_uncommitted_and_foreign_pages_alone(repos):
+    _, work = repos
+    ca.save_archive(work, "example-general", {"2023.md": "# y\n", "2024.md": "# z\n"},
+                    "#general", "Discord archive: 1")  # fmt: skip
+    (work / FOLDER / "2023.md").write_text("# y\nhalf-finished edit\n", encoding="utf-8")
+    (work / FOLDER / "2025.md").write_text("# not made by /archive\n", encoding="utf-8")
+    ca.save_archive(work, "example-general",
+                        {"2023.md": "# y2\n", "2024.md": "# z2\n", "2025.md": "# w\n"},
+                        "#general", "Discord archive: 2")  # fmt: skip
+    assert "half-finished" in (work / FOLDER / "2023.md").read_text(encoding="utf-8")
+    assert "not made" in (work / FOLDER / "2025.md").read_text(encoding="utf-8")
+    assert (work / FOLDER / "2024.md").read_text(encoding="utf-8") == "# z2\n"
+    shown = git(work, "show", "--name-only", "--format=", "HEAD").stdout.split()
+    assert f"{FOLDER}/2024.md" in shown and f"{FOLDER}/2023.md" not in shown
+
+
+async def test_run_says_which_pages_it_kept(tmp_path):
+    def saver(repo, folder, files, index, message):
+        assert message.startswith(ca.COMMIT_PREFIX)  # how a later run knows its own pages
+        return cs.Saved("p", "abc123", True, "Kept 1 edited page as it is: 2023-11.")
+
+    progress = ca.Progress()
+    await ca.run(ca.Place("g", "c", 2), ca.Store(tmp_path, 2), history_of([dmsg(1, "hi", 0)]),
+                 FakeClaude(), "m", progress, tmp_path, saver)  # fmt: skip
+    assert "abc123" in progress.note and "Kept 1 edited page" in progress.note
 
 
 # --- the whole run ------------------------------------------------------------------------------
