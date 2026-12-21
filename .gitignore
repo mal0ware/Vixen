@@ -32,6 +32,8 @@ data.json
 prefixes.json
 data/*.json
 !data/.gitkeep
+# /archive's cache: the raw history of other people's messages
+data/archives/
 
 # --- Editor / OS ---
 .vscode/

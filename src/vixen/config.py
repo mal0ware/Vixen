@@ -60,6 +60,16 @@ class Settings(BaseSettings):
     journal_keep_text: bool = Field(False, description="Store message text in the journal")
     journal_retain_days: int = Field(90, description="Days message rows and events are kept")
 
+    # --- /summary (cogs/summary.py): owner-only channel summaries saved to Alexandria ---
+    # Empty means ~/Github Stuff/alexandria.
+    alexandria_dir: str = Field("", description="Alexandria git repo the summaries go to")
+    # /archive: a whole channel. The raw history is cached here, outside git (it holds
+    # other people's messages). Empty means data/archives in the Vixen folder.
+    archive_dir: str = Field("", description="Local cache for /archive")
+    # Months go to the cheaper model; years and the whole channel to the better one.
+    archive_model: str = Field("haiku", description="Claude model for /archive months")
+    archive_rollup_model: str = Field("sonnet", description="Claude model for /archive roll-ups")
+
     # --- Local chat for everyone else (services/local_chat.py). Off by default. ---
     local_chat: str = Field("off", description="on | off")
     # The normal (not abliterated) model: in the 2026-12-15 persona test it held every line
