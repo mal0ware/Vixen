@@ -12,7 +12,9 @@ Used by `/archive` (cogs/summary.py) and scripts/discord_archive.py.
 4. Save. One folder per channel under sources/discord-summaries/ in Alexandria: README.md
    (the whole history and the index), one note per year and one per month. Month notes list
    every file posted (name and the message it is in) and the cited messages with links.
-   Only that folder and the summaries README are committed; pull --rebase, push, never force.
+   Only those pages and the summaries README are committed; pull --rebase, push, never force.
+   A page someone has edited since `/archive` last wrote it is never overwritten: it stays as
+   it is and the run says so.
 
 Every Claude answer is cached by a hash of its prompt, so a rerun after a stop, a crash or a
 usage limit repeats no finished call, and a later run on a grown channel only redoes the
@@ -30,13 +32,14 @@ import os
 import re
 import subprocess
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 from vixen.services import channel_summary as cs
 from vixen.services.channel_summary import ADULT_FROM, excerpt, minor_years, sexual
 
+COMMIT_PREFIX = "Discord archive:"  # starts every archive commit; `edited` looks for it
 CHUNK_BUDGET = 120_000  # characters of messages in one Claude call
 BATCH = 500  # messages per write to the cache
 RETRY_WAIT = 30.0
@@ -654,6 +657,20 @@ def folder_name(guild: str, channel: str) -> str:
     return f"{cs.slug(guild, 30)}-{cs.slug(channel)}"
 
 
+def edited(repo: Path, rel: str, run: cs.Runner = subprocess.run) -> bool:
+    """Whether the page differs from what the last archive commit to touch it wrote.
+
+    Anything uncertain (no archive commit, git failing) counts as edited, so it is kept."""
+    log = cs._git(run, repo, "log", "--format=%H %s", "--", rel)
+    for line in log.stdout.splitlines() if log.returncode == 0 else ():
+        sha, _, subject = line.partition(" ")
+        if subject.startswith(COMMIT_PREFIX):
+            ours = cs._git(run, repo, "show", f"{sha}:{rel}")
+            now = (repo / rel).read_text(encoding="utf-8", errors="replace")
+            return ours.returncode != 0 or ours.stdout != now
+    return True
+
+
 def save_archive(
     repo: Path,
     folder: str,
@@ -662,22 +679,44 @@ def save_archive(
     message: str,
     run: cs.Runner = subprocess.run,
 ) -> cs.Saved:
-    """Write the channel folder, list it once in the summaries README, commit, push."""
+    """Write the channel folder, list it once in the summaries README, commit, push.
+
+    Pages edited since the last archive run are left alone and named in the result's note."""
     problem = cs.pull_first(repo, run)
     if problem:
         return cs.Saved("", "", False, problem)
     base = Path(cs.FOLDER)
     target = repo / base / folder
     target.mkdir(parents=True, exist_ok=True)
+    rel = (base / folder).as_posix()
+    kept_pages, written = [], []
     for name, text in files.items():
-        (target / name).write_text(text, encoding="utf-8", newline="\n")
+        page = target / name
+        if page.exists():
+            if page.read_text(encoding="utf-8", errors="replace") == text:
+                continue
+            if edited(repo, f"{rel}/{name}", run):
+                kept_pages.append(name)
+                continue
+        page.write_text(text, encoding="utf-8", newline="\n")
+        written.append(f"{rel}/{name}")
+    note = ""
+    if kept_pages:
+        names = ", ".join(Path(n).stem for n in sorted(kept_pages))
+        note = f"Kept {plural(len(kept_pages), 'edited page')} as they were: {names}."
+    if not written:
+        return cs.Saved(rel, "", False, f"No page to update. {note}".strip())
+    index_rel = (base / "README.md").as_posix()
+    if "README.md" in kept_pages:  # its list entry describes the page that was kept
+        saved = cs.commit_push(repo, written, message, rel, run)
+        return replace(saved, note=f"{saved.note} {note}".strip())
     index = repo / base / "README.md"
     old = index.read_text(encoding="utf-8") if index.exists() else cs.README_HEAD
     entry = f"- [{index_line}]({folder}/README.md)"
     kept = [ln for ln in old.splitlines() if f"]({folder}/README.md)" not in ln]
     index.write_text("\n".join([*kept, entry]) + "\n", encoding="utf-8", newline="\n")
-    rel = (base / folder).as_posix()
-    return cs.commit_push(repo, [rel, (base / "README.md").as_posix()], message, rel, run)
+    saved = cs.commit_push(repo, [*written, index_rel], message, rel, run)
+    return replace(saved, note=f"{saved.note} {note}".strip())
 
 
 # --- The whole run ----------------------------------------------------------------------
@@ -752,12 +791,14 @@ async def run(
     span = f"{msgs[0].when:%Y-%m} to {msgs[-1].when:%Y-%m}"
     label = f"{', '.join(sorted(years))} so far" if years else "whole history"
     index = f"#{chan} in {server}, {label} ({span}, {len(msgs):,} messages)"
-    message = f"Discord archive: #{chan} in {server}, {span}, {len(msgs):,} messages"
+    message = f"{COMMIT_PREFIX} #{chan} in {server}, {span}, {len(msgs):,} messages"
     saved = await asyncio.to_thread(saver, repo, folder, files, index, message)
     progress.saved = saved
     progress.stage = "done" if saved.pushed else "saved with a problem"
     if saved.pushed:
         progress.note = f"Saved to Alexandria: `{saved.path}` (commit {saved.commit}, pushed)."
+        if saved.note:
+            progress.note += f" {saved.note}"
     elif saved.commit:
         progress.note = f"Committed as {saved.commit} but not pushed: {saved.note}"
     else:
