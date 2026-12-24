@@ -68,6 +68,18 @@ def domain_allowed(url: str, allowed: tuple[str, ...]) -> bool:
     return any(host == d or host.endswith("." + d) for d in allowed)
 
 
+def content_reason(content: str, config: AutomodConfig) -> str:
+    """Why this text alone is not allowed, or "". Rate and repeat rules need
+    history and are not checked here, so this is also safe to run on an edit."""
+    if config.block_invites and INVITE_RE.search(content):
+        return "invite link"
+    if config.block_links:
+        for url in URL_RE.findall(content):
+            if not domain_allowed(url, config.allowed_domains):
+                return "link not on the allowed list"
+    return ""
+
+
 def normalise(text: str) -> str:
     return " ".join(text.lower().split())
 
@@ -99,12 +111,8 @@ class MessageGuard:
         if now < self._muted_until.get(key, 0):
             return Verdict("delete", "still cooling down after spam")
 
-        if self.config.block_invites and INVITE_RE.search(content):
-            return Verdict("delete", "invite link")
-        if c.block_links:
-            for url in URL_RE.findall(content):
-                if not domain_allowed(url, c.allowed_domains):
-                    return Verdict("delete", "link not on the allowed list")
+        if reason := content_reason(content, c):
+            return Verdict("delete", reason)
         if mention_count > c.max_mentions:
             return Verdict("delete_timeout", f"{mention_count} mentions in one message")
 
