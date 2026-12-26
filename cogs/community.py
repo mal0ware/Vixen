@@ -223,6 +223,32 @@ class Community(commands.Cog):
         await self.record_case(guild, "automod", author, me, v.reason)
         return True
 
+    async def remove_bad_edit(self, m: discord.Message) -> bool:
+        """Apply the link rules to an edited message, so a harmless message
+        can't be turned into an invite afterwards. True if it was removed."""
+        guild, author = m.guild, m.author
+        if guild is None or not isinstance(author, discord.Member):
+            return False
+        cfg = await self.config(guild.id)
+        if not cfg.automod_enabled:
+            return False
+        channel = cast(discord.TextChannel, m.channel)
+        if (
+            channel.permissions_for(author).manage_messages
+            or author.id == get_settings().owner_user_id
+        ):
+            return False
+        reason = am.content_reason(m.content, am.AutomodConfig(block_links=cfg.block_links))
+        if not reason:
+            return False
+        self._deleted_by_me.add(m.id)
+        try:
+            await m.delete()
+        except discord.HTTPException:
+            pass
+        await self.record_case(guild, "automod", author, guild.me, f"{reason} (added by an edit)")
+        return True
+
     async def give_xp(
         self, m: discord.Message, guild: discord.Guild, author: discord.Member, cfg: GuildConfig
     ) -> None:
@@ -297,6 +323,8 @@ class Community(commands.Cog):
     @commands.Cog.listener()
     async def on_message_edit(self, before: discord.Message, after: discord.Message):
         if after.guild is None or after.author.bot or before.content == after.content:
+            return
+        if await self.remove_bad_edit(after):
             return
         if not self.loggable(after.channel):
             return
